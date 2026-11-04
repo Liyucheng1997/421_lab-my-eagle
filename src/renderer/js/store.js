@@ -89,6 +89,14 @@ export function scheduleRecompute() {
 // ---------- 统计 ----------
 function computeCounts() {
   const c = { all: 0, uncategorized: 0, untagged: 0, trash: 0, folders: new Map(), tags: new Map(), size: 0 };
+  // 文件夹数字递归计算：包含所有子文件夹里的素材，同一素材在父子文件夹里都有时只算一次
+  const chain = new Map(); // 文件夹ID → [自己, 父, 祖父…]
+  for (const id of state.folderMap.keys()) {
+    const ids = [];
+    for (let cur = id; cur && !ids.includes(cur); cur = state.folderMap.get(cur)?.parent) ids.push(cur);
+    chain.set(id, ids);
+  }
+  const seen = new Set();
   for (const it of state.items.values()) {
     if (it.isDeleted) {
       c.trash++;
@@ -98,7 +106,9 @@ function computeCounts() {
     c.size += it.size || 0;
     const fs = it.folders.filter((f) => state.folderMap.has(f));
     if (!fs.length) c.uncategorized++;
-    for (const f of fs) c.folders.set(f, (c.folders.get(f) || 0) + 1);
+    seen.clear();
+    for (const f of fs) for (const a of chain.get(f)) seen.add(a);
+    for (const f of seen) c.folders.set(f, (c.folders.get(f) || 0) + 1);
     if (!it.tags.length) c.untagged++;
     for (const t of it.tags) c.tags.set(t, (c.tags.get(t) || 0) + 1);
   }
@@ -113,8 +123,9 @@ function sectionFilter() {
   if (s === 'uncategorized') return live((it) => !it.folders.some((f) => state.folderMap.has(f)));
   if (s === 'untagged') return live((it) => !it.tags.length);
   if (s.startsWith('folder:')) {
-    const id = s.slice(7);
-    return live((it) => it.folders.includes(id));
+    // 父文件夹也显示所有子文件夹里的素材，和侧栏的递归数字一致
+    const ids = folderSubtree(s.slice(7));
+    return live((it) => it.folders.some((f) => ids.has(f)));
   }
   if (s.startsWith('tag:')) {
     const t = s.slice(4);
@@ -289,6 +300,18 @@ export function toggleExpanded(id, open) {
   else state.expanded.delete(id);
   localStorage.setItem('magpie-expanded', JSON.stringify([...state.expanded]));
   bus.emit('meta');
+}
+
+// 文件夹自己 + 所有子孙文件夹的 ID
+export function folderSubtree(id) {
+  const ids = new Set();
+  const walk = (f) => {
+    if (!f || ids.has(f.id)) return;
+    ids.add(f.id);
+    for (const c of f.children || []) walk(c);
+  };
+  walk(state.folderMap.get(id)?.folder);
+  return ids;
 }
 
 export function folderPath(id) {

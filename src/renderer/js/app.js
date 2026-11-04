@@ -1,7 +1,7 @@
 // 入口：搭界面、连主进程、快捷键、拖放导入、右键菜单
 import { h, esc, bus, fmtNum } from './util.js';
 import { icon } from './icons.js';
-import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath } from './store.js';
+import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath, folderSubtree } from './store.js';
 import { initSidebar, footer, folderMenu, newFolder } from './sidebar.js';
 import { initToolbar, focusSearch, syncInspectorButton } from './toolbar.js';
 import { initGrid, navigate, cardAt, relayout } from './grid.js';
@@ -169,7 +169,8 @@ function itemMenu(e, id) {
     { label: '导出到…', icon: 'download', action: () => exportItems(ids) },
     '-',
     { label: '加入文件夹…', icon: 'folderPlus', action: () => folderPicker(null, ids, { x: e.clientX, y: e.clientY }) },
-    folder && { label: `从“${state.folderMap.get(folder)?.folder.name}”中移除`, icon: 'x', action: () => mag.items.update(ids, { removeFolders: [folder] }) },
+    // 父文件夹里显示的素材可能在子文件夹里，移除时连子文件夹一起移出，素材才会从当前列表消失
+    folder && { label: `从“${state.folderMap.get(folder)?.folder.name}”中移除`, icon: 'x', action: () => mag.items.update(ids, { removeFolders: [...folderSubtree(folder)] }) },
     {
       label: '评分',
       icon: 'star',
