@@ -1,0 +1,70 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const invoke = (ch, ...args) => ipcRenderer.invoke(ch, ...args);
+const on = (ch) => (fn) => {
+  const h = (_e, data) => fn(data);
+  ipcRenderer.on(ch, h);
+  return () => ipcRenderer.removeListener(ch, h);
+};
+
+contextBridge.exposeInMainWorld('mag', {
+  app: {
+    info: () => invoke('app:info'),
+    openExternal: (url) => invoke('app:openExternal', url),
+    setOverlay: (dark) => ipcRenderer.send('app:overlay', dark),
+    pathForFile: (file) => webUtils.getPathForFile(file),
+  },
+  settings: {
+    get: () => invoke('settings:get'),
+    set: (patch) => invoke('settings:set', patch),
+  },
+  lib: {
+    startup: () => invoke('lib:startup'),
+    recent: () => invoke('lib:recent'),
+    open: (dir) => invoke('lib:open', dir),
+    create: (opts) => invoke('lib:create', opts),
+    reveal: () => invoke('lib:reveal'),
+    snapshot: () => invoke('lib:snapshot'),
+    onItems: on('lib:items'),
+    onMeta: on('lib:meta'),
+    onLoading: on('lib:loading'),
+  },
+  import: {
+    paths: (paths, opts) => invoke('import:paths', paths, opts),
+    dialog: (opts) => invoke('import:dialog', opts),
+    url: (url, opts) => invoke('import:url', url, opts),
+    clipboard: (folderId) => invoke('import:clipboard', folderId),
+    buffer: (buf, name, opts) => invoke('import:buffer', buf, name, opts),
+    onProgress: on('import:progress'),
+  },
+  items: {
+    update: (ids, patch) => invoke('items:update', ids, patch),
+    derived: (id, d) => invoke('items:derived', id, d),
+    trash: (ids) => invoke('items:trash', ids),
+    restore: (ids) => invoke('items:restore', ids),
+    destroy: (ids) => invoke('items:destroy', ids),
+    open: (id) => invoke('items:open', id),
+    reveal: (id) => invoke('items:reveal', id),
+    exportTo: (ids) => invoke('items:export', ids),
+    copyFiles: (ids) => invoke('items:copyFiles', ids),
+    copyImage: (id) => invoke('items:copyImage', id),
+    startDrag: (ids) => ipcRenderer.send('items:startDrag', ids),
+  },
+  folders: {
+    create: (name, parentId) => invoke('folders:create', name, parentId),
+    update: (id, patch) => invoke('folders:update', id, patch),
+    remove: (id) => invoke('folders:delete', id),
+    move: (id, targetId, position) => invoke('folders:move', id, targetId, position),
+  },
+  tags: {
+    rename: (from, to) => invoke('tags:rename', from, to),
+    remove: (tag) => invoke('tags:delete', tag),
+    star: (tag, on) => invoke('tags:star', tag, on),
+  },
+  update: {
+    status: () => invoke('update:status'),
+    check: () => invoke('update:check'),
+    install: () => invoke('update:install'),
+    onStatus: on('update:status'),
+  },
+});

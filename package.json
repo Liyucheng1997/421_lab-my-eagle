@@ -1,0 +1,51 @@
+{
+  "name": "magpie",
+  "productName": "Magpie",
+  "version": "1.0.0",
+  "description": "Magpie 素材库 —— 参照 Eagle 的本地图片 / 视频 / 设计素材管理工具",
+  "author": "Yucheng LI",
+  "license": "MIT",
+  "homepage": "https://github.com/Liyucheng1997/magpie",
+  "repository": { "type": "git", "url": "https://github.com/Liyucheng1997/magpie.git" },
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "icon": "electron scripts/make-icon.js",
+    "dist": "electron-builder --win --x64",
+    "pack": "electron-builder --win --x64 --dir"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.2.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "io.github.liyucheng1997.magpie",
+    "productName": "Magpie",
+    "copyright": "Copyright © 2026 Yucheng LI",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["src/**/*", "build/icon.png", "package.json", "LICENSE"],
+    "npmRebuild": false,
+    "publish": [{ "provider": "github", "owner": "Liyucheng1997", "repo": "magpie" }],
+    "electronLanguages": ["zh-CN", "en-US"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Magpie 素材库",
+      "installerLanguages": ["zh_CN"],
+      "language": "2052",
+      "artifactName": "Magpie-Setup-${version}.exe"
+    },
+    "portable": { "artifactName": "Magpie-${version}-portable.exe" }
+  }
+}
