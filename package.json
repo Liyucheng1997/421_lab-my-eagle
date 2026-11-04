@@ -1,12 +1,15 @@
 {
   "name": "magpie",
   "productName": "Magpie",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Magpie 素材库 —— 参照 Eagle 的本地图片 / 视频 / 设计素材管理工具",
   "author": "Yucheng LI",
   "license": "MIT",
   "homepage": "https://github.com/Liyucheng1997/magpie",
-  "repository": { "type": "git", "url": "https://github.com/Liyucheng1997/magpie.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Liyucheng1997/magpie.git"
+  },
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
@@ -26,13 +29,43 @@
     "appId": "io.github.liyucheng1997.magpie",
     "productName": "Magpie",
     "copyright": "Copyright © 2026 Yucheng LI",
-    "directories": { "output": "dist", "buildResources": "build" },
-    "files": ["src/**/*", "build/icon.png", "package.json", "LICENSE"],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json",
+      "LICENSE"
+    ],
     "npmRebuild": false,
-    "publish": [{ "provider": "github", "owner": "Liyucheng1997", "repo": "magpie" }],
-    "electronLanguages": ["zh-CN", "en-US"],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Liyucheng1997",
+        "repo": "magpie"
+      }
+    ],
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "build/icon.ico"
     },
     "nsis": {
@@ -42,10 +75,14 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Magpie 素材库",
-      "installerLanguages": ["zh_CN"],
+      "installerLanguages": [
+        "zh_CN"
+      ],
       "language": "2052",
       "artifactName": "Magpie-Setup-${version}.exe"
     },
-    "portable": { "artifactName": "Magpie-${version}-portable.exe" }
+    "portable": {
+      "artifactName": "Magpie-${version}-portable.exe"
+    }
   }
 }

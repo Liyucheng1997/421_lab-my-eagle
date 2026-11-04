@@ -8,20 +8,31 @@
 //       metadata.json          单个素材的信息（名称、标签、文件夹、注释、评分、色板…）
 //       <名称>.<扩展名>         原文件
 //       <名称>_thumbnail.png   缩略图（小图片没有，直接用原图）
+//
+// 启动快的关键（和 Eagle 一样）：
+//   逐个读 images/*.info/metadata.json 要几万次小文件读取，素材库在 OneDrive / 机械盘上时非常慢。
+//   所以在本机 userData/library-caches/ 里给每个素材库存一份全量缓存（一行一个素材，NDJSON），
+//   每个素材记下它当时在 mtime.json 里的值。下次打开只读 缓存 + mtime.json + images 目录列表，
+//   mtime.json 的值没变的直接用缓存，变了的（被 Eagle 或别处改过）和新增的才去读 metadata.json。
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { shell } = require('electron');
 
 const IGNORE = new Set(['desktop.ini', 'thumbs.db', '.ds_store']);
 const ID_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+const CACHE_VERSION = 1;
 
 let root = null;
 let meta = null;
 let tagsMeta = { historyTags: [], starredTags: [] };
 const items = new Map();
+const knownMt = new Map(); // 素材ID → 磁盘上 mtime.json 里它当前的值
 let emit = () => {};
+let cacheDir = null;
+let cacheTimer = null;
 
 // ---------- 工具 ----------
 let lastIdTime = 0;
@@ -46,11 +57,13 @@ function splitName(file) {
   return { name: path.basename(file, ext), ext: ext.slice(1).toLowerCase() };
 }
 
-async function writeJson(file, obj) {
+async function writeText(file, text) {
   const tmp = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(obj));
+  await fsp.writeFile(tmp, text);
   await fsp.rename(tmp, file);
 }
+
+const writeJson = (file, obj) => writeText(file, JSON.stringify(obj));
 
 async function exists(p) {
   try {
@@ -79,13 +92,20 @@ const filePath = (it) => path.join(itemDir(it.id), `${it.name}.${it.ext}`);
 const thumbPath = (it) => path.join(itemDir(it.id), `${it.name}_thumbnail.png`);
 
 // 发给界面的素材：metadata 原样 + 文件 / 缩略图的地址
+// （几万个素材逐个 pathToFileURL 太慢，素材目录的 URL 前缀只算一次）
+let urlBase = { root: null, href: '' };
+function itemUrl(it, file) {
+  if (urlBase.root !== root) urlBase = { root, href: pathToFileURL(path.join(root, 'images')).href + '/' };
+  return `${urlBase.href}${encodeURIComponent(`${it.id}.info`)}/${encodeURIComponent(file)}`;
+}
+
 function view(it) {
   const v = it.modificationTime || 0;
   return {
     ...it,
     filePath: filePath(it),
-    fileUrl: pathToFileURL(filePath(it)).href,
-    thumbUrl: it._thumb ? `${pathToFileURL(thumbPath(it)).href}?v=${v}` : null,
+    fileUrl: itemUrl(it, `${it.name}.${it.ext}`),
+    thumbUrl: it._thumb ? `${itemUrl(it, `${it.name}_thumbnail.png`)}?v=${v}` : null,
     _thumb: undefined,
   };
 }
@@ -129,7 +149,12 @@ async function flush() {
   if (ids.length) {
     const mt = {};
     for (const it of items.values()) mt[it.id] = it.modificationTime || it.mtime || 0;
-    await writeJson(path.join(root, 'mtime.json'), mt).catch(() => {});
+    try {
+      await writeJson(path.join(root, 'mtime.json'), mt);
+      knownMt.clear();
+      for (const id in mt) knownMt.set(id, mt[id]);
+    } catch {}
+    scheduleCache();
   }
   if (metaDirty) {
     metaDirty = false;
@@ -176,33 +201,102 @@ async function loadItem(id) {
   return data;
 }
 
-async function open(dir, onProgress) {
-  await flush();
-  if (!isLibrary(dir)) throw new Error('这个文件夹不是素材库（缺少 metadata.json 或 images 目录）');
-  const m = JSON.parse(await fsp.readFile(path.join(dir, 'metadata.json'), 'utf8'));
-  let t = { historyTags: [], starredTags: [] };
+// ---------- 本机缓存 ----------
+function cacheFile(dir) {
+  const key = crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 16);
+  return path.join(cacheDir, 'library-caches', `${key}.ndjson`);
+}
+
+async function loadCache(dir) {
+  if (!cacheDir) return null;
   try {
-    t = { ...t, ...JSON.parse(await fsp.readFile(path.join(dir, 'tags.json'), 'utf8')) };
-  } catch {}
+    const lines = (await fsp.readFile(cacheFile(dir), 'utf8')).split('\n');
+    const head = JSON.parse(lines[0]);
+    if (head.v !== CACHE_VERSION || path.resolve(head.root).toLowerCase() !== path.resolve(dir).toLowerCase()) return null;
+    const map = new Map();
+    for (let i = 1; i < lines.length; i++) {
+      if (!lines[i]) continue;
+      const it = JSON.parse(lines[i]);
+      map.set(it.id, it);
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+// 先把改动写回素材库，再整体写一份缓存（缓存永远不会比素材库新）
+async function saveCache() {
+  if (!root || !cacheDir) return;
+  await flush();
+  clearTimeout(cacheTimer);
+  const dir = root;
+  let text = JSON.stringify({ v: CACHE_VERSION, root: dir, savedAt: Date.now() });
+  for (const it of items.values()) text += '\n' + JSON.stringify({ ...it, _mt: knownMt.get(it.id) });
+  const file = cacheFile(dir);
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await writeText(file, text);
+}
+
+function scheduleCache(delay = 5000) {
+  if (!cacheDir) return;
+  clearTimeout(cacheTimer);
+  cacheTimer = setTimeout(() => saveCache().catch((e) => console.error('save cache', e.message)), delay);
+}
+
+async function open(dir, onProgress) {
+  if (root) await saveCache().catch(() => {});
+  if (!isLibrary(dir)) throw new Error('这个文件夹不是素材库（缺少 metadata.json 或 images 目录）');
+  const readJson = (name) => fsp.readFile(path.join(dir, name), 'utf8').then(JSON.parse);
+  const [m, t, mt, names, cache] = await Promise.all([
+    readJson('metadata.json'),
+    readJson('tags.json').catch(() => ({})),
+    readJson('mtime.json').catch(() => ({})),
+    fsp.readdir(path.join(dir, 'images')),
+    loadCache(dir),
+  ]);
+  clearTimeout(cacheTimer);
   root = dir;
   meta = { folders: [], smartFolders: [], quickAccess: [], tagsGroups: [], ...m };
-  tagsMeta = t;
+  tagsMeta = { historyTags: [], starredTags: [], ...t };
   items.clear();
-  const ids = (await fsp.readdir(path.join(dir, 'images'))).filter((n) => n.endsWith('.info')).map((n) => n.slice(0, -5));
+  knownMt.clear();
+  const ids = names.filter((n) => n.endsWith('.info')).map((n) => n.slice(0, -5));
+
+  // mtime.json 里的值和缓存时一样 → 直接用缓存；否则读这一个素材的 metadata.json
+  const found = new Map();
+  const stale = [];
+  for (const id of ids) {
+    const c = cache && cache.get(id);
+    if (c && c._mt === mt[id]) {
+      delete c._mt;
+      found.set(id, c);
+    } else stale.push(id);
+  }
   let done = 0;
-  const loaded = await pool(ids, 48, async (id) => {
+  let reloaded = 0;
+  await pool(stale, 48, async (id) => {
     const it = await loadItem(id);
-    if (++done % 500 === 0 && onProgress) onProgress(done, ids.length);
-    return it;
+    if (it) found.set(id, it), reloaded++;
+    if (++done % 500 === 0 && onProgress) onProgress(done, stale.length);
   });
-  for (const it of loaded) if (it) items.set(it.id, it);
+  for (const id of ids) {
+    const it = found.get(id);
+    if (!it) continue;
+    items.set(id, it);
+    if (mt[id] !== undefined) knownMt.set(id, mt[id]);
+  }
+  // 有新读的、或缓存里有已不存在的素材，就把缓存更新一下
+  if (!cache || reloaded || cache.size !== ids.length - stale.length) scheduleCache(3000);
   return snapshot();
 }
 
 function close() {
+  clearTimeout(cacheTimer);
   root = null;
   meta = null;
   items.clear();
+  knownMt.clear();
 }
 
 function snapshot() {
@@ -600,11 +694,15 @@ function thumbPathOf(id) {
 }
 
 module.exports = {
-  init: (opts) => (emit = opts.emit),
+  init: (opts) => {
+    emit = opts.emit;
+    cacheDir = opts.cacheDir || null;
+  },
   create,
   open,
   close,
   flush,
+  saveCache,
   current,
   isLibrary,
   snapshot,

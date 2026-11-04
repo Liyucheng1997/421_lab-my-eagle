@@ -88,7 +88,7 @@ function createWindow() {
     if (forceClose) return;
     e.preventDefault();
     forceClose = true;
-    await library.flush().catch(() => {});
+    await library.saveCache().catch(() => library.flush().catch(() => {}));
     settings.flush();
     win.close();
   });
@@ -196,7 +196,7 @@ function copyFiles(paths) {
 
 // ---------- IPC ----------
 function register() {
-  library.init({ emit: send });
+  library.init({ emit: send, cacheDir: app.getPath('userData') });
   updater.register(ipcMain);
 
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, packaged: app.isPackaged, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
