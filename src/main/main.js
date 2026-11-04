@@ -5,6 +5,7 @@ const { execFile } = require('child_process');
 const settings = require('./settings');
 const library = require('./library');
 const updater = require('./update-service');
+const ai = require('./ai');
 
 const isDev = process.argv.includes('--dev');
 // 测试用：MAGPIE_USER_DATA 指定一个独立的配置目录，不碰正在用的那份
@@ -88,6 +89,7 @@ function createWindow() {
     if (forceClose) return;
     e.preventDefault();
     forceClose = true;
+    ai.shutdown();
     await library.saveCache().catch(() => library.flush().catch(() => {}));
     settings.flush();
     win.close();
@@ -198,6 +200,8 @@ function copyFiles(paths) {
 function register() {
   library.init({ emit: send, cacheDir: app.getPath('userData') });
   updater.register(ipcMain);
+  ai.init({ userDir: app.getPath('userData'), send, getSettings: settings.get });
+  ai.register(ipcMain);
 
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, packaged: app.isPackaged, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
   ipcMain.handle('settings:get', () => settings.get());
@@ -327,6 +331,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  ai.shutdown();
   settings.flush();
 });
 app.on('window-all-closed', () => app.quit());

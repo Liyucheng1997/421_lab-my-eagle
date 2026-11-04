@@ -134,6 +134,7 @@ export async function openSettings({ applyTheme }) {
     <div class="set-row"><div class="k"><b>外观</b><span>跟随系统会随 Windows 的深浅色自动切换</span></div>
       <div class="seg" data-k="theme"><button data-v="system">跟随系统</button><button data-v="light">浅色</button><button data-v="dark">深色</button></div></div>
     <div class="set-row"><div class="k"><b>当前素材库</b><span>${esc(state.meta?.root || '')}</span></div><button class="btn btn-sm" data-a="reveal">打开位置</button></div>
+    <div class="set-row"><div class="k"><b>AI 助手模型</b><span data-k="aiStatus">正在检测 Claude Code…</span></div><select class="input" data-k="aiModel" style="width:170px"></select></div>
     <div class="set-row"><div class="k"><b>自动更新</b><span>${info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
     <div class="set-row"><div class="k"><b>版本</b><span>Magpie ${esc(info.version)}${info.portable ? '（便携版）' : ''}${up.state === 'downloaded' ? ` · 新版本 ${esc(up.version)} 已下载` : ''}</span></div><button class="btn btn-sm" data-a="check">检查更新</button></div>
   </div>`);
@@ -148,6 +149,15 @@ export async function openSettings({ applyTheme }) {
     })
   );
   body.querySelector('[data-a=reveal]').onclick = () => window.mag.lib.reveal();
+  const modelSel = body.querySelector('[data-k=aiModel]');
+  window.mag.ai.status().then((st) => {
+    modelSel.innerHTML = st.models.map((m) => `<option value="${esc(m.id)}" ${m.id === st.model ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+    body.querySelector('[data-k=aiStatus]').textContent = st.ok ? `使用本机 Claude Code ${st.version.replace(/\s*\(Claude Code\)/, '')} 和你自己的订阅额度` : '没有找到可用的 Claude Code，请先安装并在终端里运行 claude 登录';
+  });
+  modelSel.onchange = async () => {
+    await window.mag.settings.set({ aiModel: modelSel.value });
+    bus.emit('ai:model');
+  };
   body.querySelector('input[type=checkbox]').onchange = (e) => window.mag.settings.set({ autoUpdate: e.target.checked });
   body.querySelector('[data-a=check]').onclick = () => {
     m.close();

@@ -25,6 +25,7 @@ export function initToolbar(container, contentEl, acts) {
       <button data-l="grid" title="网格">${icon('grid')}</button>
     </div>
     <input type="range" class="size-slider no-drag" min="100" max="480" step="10" title="缩略图大小（Ctrl + 滚轮）">
+    <button class="tb-btn no-drag" data-a="ai" title="AI 助手（A）">${icon('sparkles')}</button>
     <button class="tb-btn no-drag" data-a="inspector" title="显示 / 隐藏信息面板（Ctrl + I）">${icon('panelRight')}</button>
     <button class="btn btn-primary btn-sm no-drag" data-a="import">${icon('plus')}导入</button>
   </header>`);
@@ -78,6 +79,8 @@ export function initToolbar(container, contentEl, acts) {
     setLayout({ size: Math.max(100, Math.min(480, state.size + d * 20)) });
   });
   bar.querySelector('[data-a=inspector]').addEventListener('click', () => actions.toggleInspector());
+  bar.querySelector('[data-a=ai]').addEventListener('click', () => actions.toggleAI());
+  bus.on('ai:toggle', renderControls);
   bar.querySelector('[data-a=import]').addEventListener('click', (e) => actions.importMenu(e.currentTarget));
 
   bus.on('view', renderTitle);
@@ -109,7 +112,9 @@ function renderTitle() {
 function renderControls() {
   bar.querySelectorAll('[data-a=layout] button').forEach((b) => b.classList.toggle('active', b.dataset.l === state.layout));
   bar.querySelector('.size-slider').value = state.size;
-  bar.querySelector('[data-a=inspector]').classList.toggle('on', !document.getElementById('app').classList.contains('no-insp'));
+  const appEl = document.getElementById('app');
+  bar.querySelector('[data-a=inspector]').classList.toggle('on', !appEl.classList.contains('no-insp') && !appEl.classList.contains('ai-open'));
+  bar.querySelector('[data-a=ai]').classList.toggle('on', appEl.classList.contains('ai-open'));
 }
 
 export const syncInspectorButton = renderControls;

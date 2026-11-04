@@ -68,6 +68,7 @@ function renderSingle(body, it) {
       <input class="f-name" value="${esc(it.name)}" spellcheck="false" ${trash ? 'disabled' : ''}>
       <div class="f-sub">${esc((it.ext || '').toUpperCase())} · ${fmtSize(it.size)}${it.width ? ` · ${it.width} × ${it.height}` : ''}</div>
     </div>
+    ${trash ? '' : `<button class="btn btn-sm ai-entry" data-a="ai" title="AI 助手（A）">${icon('sparkles')}AI 分析这张图</button>`}
     <div class="insp-sec"><div class="insp-label">评分</div><div class="rating">${[1, 2, 3, 4, 5].map((n) => `<button data-n="${n}" class="${n <= (it.star || 0) ? 'on' : ''}" title="${n} 星（键盘 ${n}）">${icon('star')}</button>`).join('')}</div></div>
     <div class="insp-sec"><div class="insp-label">标签</div><div class="tag-box"></div></div>
     <div class="insp-sec"><div class="insp-label">文件夹</div><div class="folder-chips"></div></div>
@@ -139,6 +140,7 @@ function renderSingle(body, it) {
   body.querySelector('[data-a=open]')?.addEventListener('click', () => window.mag.items.open(it.id));
   body.querySelector('[data-a=restore]')?.addEventListener('click', () => window.mag.items.restore([it.id]));
   body.querySelector('[data-a=reveal]').addEventListener('click', () => window.mag.items.reveal(it.id));
+  body.querySelector('[data-a=ai]')?.addEventListener('click', () => actions.ai());
 }
 
 const row = (k, v) => `<div class="info-row"><span>${esc(k)}</span><span title="${esc(v)}">${esc(v)}</span></div>`;

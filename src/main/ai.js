@@ -1,0 +1,306 @@
+// AI 助手：调用本机的 Claude Code（claude 命令行，用你自己的订阅登录），看图 + 素材信息做分析。
+//
+// 每个素材一段对话，对应一个常驻的 `claude -p --input-format stream-json` 进程：
+//   第一条消息带上图片和素材信息，之后的追问直接写进同一个进程，Claude 记得前文。
+//   不加载任何工具、MCP、用户设置，只做看图聊天；进程闲置一段时间自动退出。
+// 对话记录存在本机 userData/ai-history/ 里（不写进素材库，免得影响 Eagle）。
+//   进程退出后再追问，会重新起一个进程，把图片和之前的对话一起发过去接着聊。
+const { spawn, execFile } = require('child_process');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+
+const IDLE_MS = 10 * 60 * 1000;
+const MAX_LIVE = 3;
+const MODELS = [
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
+];
+
+const SYSTEM_PROMPT = `你是 Magpie 素材库里的 AI 助手，一位精通西方与中国艺术史、绘画技法和视觉设计的鉴赏专家，尤其擅长油画。
+用户会给你一张图片和它在素材库里的信息（名称、标签、文件夹、注释等），请结合图片本身和这些信息回答。
+
+要求：
+- 一律用简体中文，直接进入正题，不要客套开场白和结尾的“希望对你有帮助”。
+- 用 Markdown 组织：用 ### 小标题分节，要点用列表，关键词可以加粗。不要用表格以外的花哨格式。
+- 说得具体，紧扣画面里真实可见的东西（哪个位置、什么颜色、怎样的笔触），不要空泛套话。
+- 判断作者、流派、年代时，说清依据和把握程度（如“较有把握”“只是推测”）；看不出来就直说，不要编造。素材名称和注释里的信息可能是真的线索，也可能只是文件名，要自己判断。
+- 如果图片不是油画（照片、设计稿、插画、截图等），就按它实际的类型来分析。
+- 用户要求整理标签或注释时，严格按用户给的格式输出那两行。`;
+
+let userDir = null;
+let send = () => {};
+let getSettings = () => ({});
+let claudePath = null; // 找到的 claude 可执行文件
+const sessions = new Map(); // key → 会话
+
+// ---------- 找 claude ----------
+function candidates() {
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  const appData = process.env.APPDATA || '';
+  return [
+    getSettings().aiClaudePath,
+    path.join(home, '.local', 'bin', 'claude.exe'),
+    path.join(appData, 'npm', 'claude.cmd'),
+    path.join(home, '.claude', 'local', 'claude.exe'),
+  ].filter(Boolean);
+}
+
+function whereClaude() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve([]);
+    execFile('where.exe', ['claude'], { windowsHide: true }, (err, out) => resolve(err ? [] : String(out).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
+  });
+}
+
+async function findClaude() {
+  const list = [...candidates(), ...(await whereClaude())];
+  // 优先 .exe（不用经过 cmd，参数不用转义）
+  list.sort((a, b) => (/\.exe$/i.test(b) ? 1 : 0) - (/\.exe$/i.test(a) ? 1 : 0));
+  for (const p of list) if (/\.(exe|cmd)$/i.test(p) && fs.existsSync(p)) return p;
+  return null;
+}
+
+function runClaude(args, opts = {}) {
+  const isCmd = /\.cmd$/i.test(claudePath);
+  const env = { ...process.env };
+  delete env.CLAUDECODE;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+  return isCmd
+    ? spawn(q(claudePath), args.map(q), { ...opts, env, shell: true, windowsHide: true })
+    : spawn(claudePath, args, { ...opts, env, windowsHide: true });
+}
+
+async function status() {
+  claudePath = await findClaude();
+  if (!claudePath) return { ok: false, error: 'not-found', models: MODELS, model: model() };
+  const version = await new Promise((resolve) => {
+    const p = runClaude(['--version']);
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.on('error', () => resolve(''));
+    p.on('close', () => resolve(out.trim()));
+    setTimeout(() => {
+      p.kill();
+      resolve(out.trim());
+    }, 15000);
+  });
+  return { ok: !!version, error: version ? null : 'not-runnable', path: claudePath, version, models: MODELS, model: model() };
+}
+
+const model = () => getSettings().aiModel || MODELS[0].id;
+
+// ---------- 对话记录 ----------
+const libKey = (root) => crypto.createHash('sha1').update(path.resolve(root).toLowerCase()).digest('hex').slice(0, 16);
+const historyFile = (root, id) => path.join(userDir, 'ai-history', libKey(root), `${id}.json`);
+
+async function readHistory(root, id) {
+  try {
+    const d = JSON.parse(await fsp.readFile(historyFile(root, id), 'utf8'));
+    return Array.isArray(d.messages) ? d.messages : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeHistory(root, id, messages) {
+  const file = historyFile(root, id);
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  if (!messages.length) return fsp.rm(file, { force: true });
+  await fsp.writeFile(file, JSON.stringify({ id, messages }, null, 1));
+}
+
+// ---------- 会话进程 ----------
+async function systemPromptFile() {
+  const file = path.join(userDir, 'ai-work', 'system-prompt.md');
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, SYSTEM_PROMPT);
+  return file;
+}
+
+function killSession(key, reason) {
+  const s = sessions.get(key);
+  if (!s) return;
+  sessions.delete(key);
+  clearTimeout(s.idle);
+  s.dead = true;
+  try {
+    s.proc.stdin.end();
+  } catch {}
+  try {
+    s.proc.kill();
+  } catch {}
+  if (s.turn) finishTurn(s, { error: reason || '已停止' });
+}
+
+async function startSession(key, root, id) {
+  if (!claudePath) claudePath = await findClaude();
+  if (!claudePath) throw new Error('没有找到 Claude Code。请先安装 Claude Code 并在终端里运行一次 claude 登录。');
+  // 同时活着的进程不超过 MAX_LIVE 个，先关掉最久没用的空闲进程
+  const idle = [...sessions.values()].filter((s) => !s.turn).sort((a, b) => a.used - b.used);
+  while (sessions.size >= MAX_LIVE && idle.length) killSession(idle.shift().key);
+
+  const args = ['-p', '--model', model(), '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', '--system-prompt-file', await systemPromptFile()];
+  const proc = runClaude(args, { cwd: path.join(userDir, 'ai-work') });
+  const s = { key, root, id, proc, buf: '', stderr: '', turn: null, used: Date.now(), fresh: true, dead: false };
+  sessions.set(key, s);
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (d) => onData(s, d));
+  proc.stderr.on('data', (d) => (s.stderr = (s.stderr + d).slice(-4000)));
+  proc.on('error', (e) => {
+    if (sessions.get(key) === s) sessions.delete(key);
+    if (s.turn) finishTurn(s, { error: `无法启动 Claude Code：${e.message}` });
+  });
+  proc.on('close', (code) => {
+    if (sessions.get(key) === s) sessions.delete(key);
+    clearTimeout(s.idle);
+    if (s.turn && !s.dead) finishTurn(s, { error: friendlyError(s.stderr) || `Claude Code 意外退出（${code}）` });
+  });
+  return s;
+}
+
+function friendlyError(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  if (/login|log in|api key|authenticat|oauth|401/i.test(t)) return 'Claude Code 还没登录或登录已过期：请在终端里运行 claude，按提示登录后再试。';
+  if (/rate|limit|429|overloaded|529/i.test(t)) return `额度或频率受限，稍后再试。\n${t.slice(0, 300)}`;
+  return t.slice(0, 600);
+}
+
+function onData(s, chunk) {
+  s.buf += chunk;
+  let i;
+  while ((i = s.buf.indexOf('\n')) >= 0) {
+    const line = s.buf.slice(0, i).trim();
+    s.buf = s.buf.slice(i + 1);
+    if (!line) continue;
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const t = s.turn;
+    if (!t) continue;
+    if (m.type === 'stream_event') {
+      const ev = m.event || {};
+      if (ev.type === 'content_block_start' && ev.content_block?.type === 'thinking') emitTurn(s, { kind: 'thinking' });
+      if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+        t.text += ev.delta.text;
+        emitTurn(s, { kind: 'delta', text: ev.delta.text });
+      }
+    } else if (m.type === 'assistant' && !t.text) {
+      // 没开流式分片时，从整条消息里取文字
+      const txt = (m.message?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+      if (txt) {
+        t.text = txt;
+        emitTurn(s, { kind: 'delta', text: txt });
+      }
+    } else if (m.type === 'result') {
+      if (m.is_error || (m.subtype && m.subtype !== 'success')) finishTurn(s, { error: friendlyError(m.result || m.subtype) || '分析失败' });
+      else finishTurn(s, { text: t.text || m.result || '' });
+    }
+  }
+}
+
+function emitTurn(s, payload) {
+  send('ai:event', { root: s.root, id: s.id, ...payload });
+}
+
+async function finishTurn(s, { text, error }) {
+  const t = s.turn;
+  if (!t) return;
+  s.turn = null;
+  s.used = Date.now();
+  clearTimeout(s.idle);
+  s.idle = setTimeout(() => killSession(s.key), IDLE_MS);
+  const messages = await readHistory(s.root, s.id);
+  if (error) {
+    // 失败时撤回这次提问，让用户可以直接重试
+    messages.pop();
+    if (t.text) messages.push({ role: 'user', text: t.userText, preset: t.preset, at: t.at }, { role: 'assistant', text: `${t.text}\n\n（${error === '已停止' ? '已停止' : '回答被中断'}）`, at: Date.now() });
+    await writeHistory(s.root, s.id, messages).catch(() => {});
+    // 中断后进程里的上下文和记录对不上了，下次重新开
+    if (sessions.get(s.key) === s) killSession(s.key);
+    emitTurn(s, { kind: 'error', error, messages });
+    return;
+  }
+  messages.push({ role: 'assistant', text, at: Date.now() });
+  await writeHistory(s.root, s.id, messages).catch(() => {});
+  emitTurn(s, { kind: 'done', text, messages });
+}
+
+// 新进程的第一条消息：图片 + 素材信息 +（如有）之前的对话
+function firstContent({ image, context, history, text }) {
+  const content = [];
+  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: image.type || 'image/jpeg', data: Buffer.from(image.data).toString('base64') } });
+  let intro = image ? '' : '（这个素材没有可用的图片，只能根据下面的信息回答。）\n\n';
+  if (context) intro += `这是素材库里这个素材的信息：\n${context}\n\n`;
+  if (history.length) {
+    intro += '下面是我们之前关于这张图的对话，请接着聊：\n\n';
+    for (const m of history) intro += `【${m.role === 'user' ? '我' : '你'}】\n${m.text}\n\n`;
+    intro += '——以上是之前的对话——\n\n';
+  }
+  content.push({ type: 'text', text: `${intro}${text}` });
+  return content;
+}
+
+async function ask(req) {
+  const { root, id, text, preset, image, context } = req;
+  if (!root || !id || !String(text || '').trim()) throw new Error('缺少内容');
+  const key = `${root}|${id}`;
+  let s = sessions.get(key);
+  if (s && s.turn) throw new Error('上一个问题还在回答中');
+  if (s && s.model !== model()) {
+    killSession(key);
+    s = null;
+  }
+  const history = await readHistory(root, id);
+  const isNew = !s;
+  if (isNew) {
+    s = await startSession(key, root, id);
+    s.model = model();
+  }
+  clearTimeout(s.idle);
+  const at = Date.now();
+  history.push({ role: 'user', text, preset, at });
+  await writeHistory(root, id, history);
+  s.turn = { text: '', userText: text, preset, at };
+  const content = isNew ? firstContent({ image, context, history: history.slice(0, -1), text }) : [{ type: 'text', text }];
+  s.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+  emitTurn(s, { kind: 'start', messages: history });
+  return { messages: history };
+}
+
+// 渲染进程先问一下要不要带图（进程还活着就不用重发图片）
+function needsImage(root, id) {
+  const s = sessions.get(`${root}|${id}`);
+  return !s || s.model !== model();
+}
+
+module.exports = {
+  init(opts) {
+    userDir = opts.userDir;
+    send = opts.send;
+    getSettings = opts.getSettings;
+  },
+  register(ipcMain) {
+    ipcMain.handle('ai:status', () => status());
+    ipcMain.handle('ai:history', (_e, root, id) => readHistory(root, id));
+    ipcMain.handle('ai:clear', async (_e, root, id) => {
+      killSession(`${root}|${id}`);
+      await writeHistory(root, id, []);
+      return [];
+    });
+    ipcMain.handle('ai:needsImage', (_e, root, id) => needsImage(root, id));
+    ipcMain.handle('ai:ask', (_e, req) => ask(req));
+    ipcMain.handle('ai:stop', (_e, root, id) => killSession(`${root}|${id}`, '已停止'));
+    ipcMain.handle('ai:busy', (_e, root, id) => !!sessions.get(`${root}|${id}`)?.turn);
+  },
+  shutdown() {
+    for (const k of [...sessions.keys()]) killSession(k);
+  },
+};

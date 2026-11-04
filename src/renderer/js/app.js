@@ -10,6 +10,7 @@ import { openViewer, isViewerOpen } from './viewer.js';
 import { initTagsPage, showWelcome, openSettings, cleanErr } from './pages.js';
 import { enqueue } from './thumbs.js';
 import { initUpdate } from './update.js';
+import { initAI, toggleAI, isAIOpen } from './ai.js';
 import { toast, menu, contextMenu, confirmBox, promptBox, isModalOpen, closePopovers } from './ui.js';
 import { droppedPaths, droppedLibraryIds, draggingOwn } from './dnd.js';
 
@@ -113,6 +114,11 @@ function copyFiles(ids) {
 }
 
 function toggleInspector(on) {
+  // AI 面板占着检查器的位置时，点“信息面板”就是切回检查器
+  if (isAIOpen() && !document.querySelector('.viewer')) {
+    toggleAI(false);
+    on = true;
+  }
   const show = on ?? app.classList.contains('no-insp');
   app.classList.toggle('no-insp', !show);
   mag.settings.set({ view: { inspector: show } });
@@ -156,6 +162,7 @@ function itemMenu(e, id) {
     one && { label: '预览', icon: 'eye', shortcut: '空格', action: () => openViewer(one.id) },
     one && { label: '用默认程序打开', icon: 'external', shortcut: 'Enter', action: () => mag.items.open(one.id) },
     one && { label: '在文件夹中显示', icon: 'folderOpen', action: () => mag.items.reveal(one.id) },
+    one && { label: 'AI 分析', icon: 'sparkles', shortcut: 'A', action: () => toggleAI(true) },
     one && '-',
     { label: ids.length > 1 ? `复制 ${ids.length} 个文件` : '复制文件', icon: 'copy', shortcut: 'Ctrl+C', action: () => copyFiles(ids) },
     isImage && { label: '复制图片', icon: 'image', action: () => run(() => mag.items.copyImage(one.id), '图片已复制') },
@@ -225,11 +232,13 @@ function buildUI(settings) {
 
   initSidebar(app, { libraryMenu });
   content = h('<main class="content"></main>');
-  initToolbar(app, content, { importMenu, toggleInspector });
+  initToolbar(app, content, { importMenu, toggleInspector, toggleAI: () => toggleAI() });
   app.appendChild(content);
   initGrid(content, { onOpen: (id) => openViewer(id), onContext: (e, id) => (id ? itemMenu(e, id) : blankMenu(e)) });
   initTagsPage(content);
-  initInspector(app, { preview: openViewer, exportItems, deleteItems, openFolder: (id) => setSection(`folder:${id}`) });
+  initInspector(app, { preview: openViewer, exportItems, deleteItems, openFolder: (id) => setSection(`folder:${id}`), ai: () => toggleAI(true) });
+  initAI(app);
+  bus.on('ai:toggle-request', () => toggleAI());
 
   // 侧栏底部：导入 / 缩略图进度、设置、主题、更新
   const foot = footer();
@@ -418,6 +427,10 @@ function setupKeys() {
       return rename();
     }
     if (/^[0-5]$/.test(k) && !ctrl && sel.length) return setRating(+k);
+    if ((k === 'a' || k === 'A') && !ctrl && !e.altKey) {
+      e.preventDefault();
+      return toggleAI();
+    }
     const dirs = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
     if (dirs[k] && state.section !== 'tags') {
       e.preventDefault();

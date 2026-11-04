@@ -61,6 +61,16 @@ contextBridge.exposeInMainWorld('mag', {
     remove: (tag) => invoke('tags:delete', tag),
     star: (tag, on) => invoke('tags:star', tag, on),
   },
+  ai: {
+    status: () => invoke('ai:status'),
+    history: (root, id) => invoke('ai:history', root, id),
+    clear: (root, id) => invoke('ai:clear', root, id),
+    needsImage: (root, id) => invoke('ai:needsImage', root, id),
+    ask: (req) => invoke('ai:ask', req),
+    stop: (root, id) => invoke('ai:stop', root, id),
+    busy: (root, id) => invoke('ai:busy', root, id),
+    onEvent: on('ai:event'),
+  },
   update: {
     status: () => invoke('update:status'),
     check: () => invoke('update:check'),

@@ -2,6 +2,7 @@
 import { h, esc, fmtSize, kindOf, TEXT_EXT } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, select } from './store.js';
+import { bus } from './util.js';
 
 let el = null;
 let list = [];
@@ -15,8 +16,10 @@ export const isViewerOpen = () => !!el;
 export function openViewer(id) {
   list = state.view.map((i) => i.id);
   index = Math.max(0, list.indexOf(id));
+  const fresh = !el;
   if (!el) build();
   show();
+  if (fresh) bus.emit('viewer:open');
 }
 
 export function closeViewer() {
@@ -25,6 +28,7 @@ export function closeViewer() {
   el.remove();
   el = null;
   document.removeEventListener('keydown', onKey, true);
+  bus.emit('viewer:close');
   const id = list[index];
   if (id && state.items.has(id)) select([id]);
 }
@@ -41,6 +45,7 @@ function build() {
         <button class="icon-btn" data-a="fit" title="适应窗口（0）">${icon('fit')}</button>
         <button class="btn btn-sm" data-a="actual" title="原始大小（1）">1:1</button>
       </div>
+      <button class="tb-btn no-drag" data-a="ai" title="AI 助手（A）">${icon('sparkles')}AI 分析</button>
       <button class="icon-btn no-drag" data-a="open" title="用默认程序打开">${icon('external')}</button>
     </div>
     <div class="viewer-stage">
@@ -52,6 +57,7 @@ function build() {
   const stage = el.querySelector('.viewer-stage');
   el.querySelector('[data-a=close]').onclick = closeViewer;
   el.querySelector('[data-a=open]').onclick = () => window.mag.items.open(list[index]);
+  el.querySelector('[data-a=ai]').onclick = () => bus.emit('ai:toggle-request');
   el.querySelector('[data-a=zoomIn]').onclick = () => zoomBy(1.25);
   el.querySelector('[data-a=zoomOut]').onclick = () => zoomBy(0.8);
   el.querySelector('[data-a=fit]').onclick = () => fit();
@@ -138,6 +144,9 @@ function onKey(e) {
   } else if (k === 'Enter') {
     handled();
     window.mag.items.open(list[index]);
+  } else if ((k === 'a' || k === 'A') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    handled();
+    bus.emit('ai:toggle-request');
   }
 }
 
@@ -154,6 +163,8 @@ function show() {
   stage.classList.remove('grab', 'pixel');
   img = null;
   if (!it) return closeViewer();
+  el.dataset.id = it.id;
+  bus.emit('viewer:item', it.id);
   el.querySelector('.title b').textContent = `${it.name}.${it.ext}`;
   el.querySelector('.title span').textContent = `${index + 1} / ${list.length} · ${it.width ? `${it.width} × ${it.height} · ` : ''}${fmtSize(it.size)}`;
   el.querySelectorAll('.viewer-nav').forEach((b) => b.classList.toggle('hidden', list.length < 2));
