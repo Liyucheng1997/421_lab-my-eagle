@@ -6,6 +6,7 @@ const settings = require('./settings');
 const library = require('./library');
 const updater = require('./update-service');
 const ai = require('./ai');
+const heic = require('./heic');
 
 const isDev = process.argv.includes('--dev');
 // 测试用：MAGPIE_USER_DATA 指定一个独立的配置目录，不碰正在用的那份
@@ -74,6 +75,13 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+
+  // 鼠标侧键（后退 / 前进）、键盘上的浏览器后退键：Windows 发的是 WM_APPCOMMAND，
+  // Electron 不会替单页应用做任何事，要自己转给界面处理
+  win.on('app-command', (_e, cmd) => {
+    if (cmd === 'browser-backward') send('app:nav', 'back');
+    else if (cmd === 'browser-forward') send('app:nav', 'forward');
+  });
 
   const saveBounds = () => {
     if (!win || win.isDestroyed()) return;
@@ -290,9 +298,19 @@ function register() {
     return n;
   });
   ipcMain.handle('items:copyFiles', (_e, ids) => copyFiles(ids.map((id) => library.filePathOf(id)).filter(Boolean)));
-  ipcMain.handle('items:copyImage', (_e, id) => {
+  // HEIC 解码成 JPEG：max 是长边上限（0 = 原尺寸）
+  ipcMain.handle('items:decode', async (_e, id, max) => {
     const p = library.filePathOf(id);
-    const img = p ? nativeImage.createFromPath(p) : null;
+    if (!p) throw new Error('找不到素材');
+    const r = await heic.decode(p, max || 0);
+    return { width: r.width, height: r.height, jpeg: r.jpeg };
+  });
+  ipcMain.handle('items:mergeLive', (_e, imageId, videoId) => library.mergeLive(imageId, videoId));
+  ipcMain.handle('items:splitLive', (_e, id) => library.splitLive(id));
+  ipcMain.handle('items:copyImage', async (_e, id) => {
+    const p = library.filePathOf(id);
+    let img = p ? nativeImage.createFromPath(p) : null;
+    if ((!img || img.isEmpty()) && p && /\.hei[cf]$/i.test(p)) img = nativeImage.createFromBuffer((await heic.decode(p, 0)).jpeg);
     if (!img || img.isEmpty()) throw new Error('这个格式不能作为图片复制，试试“复制文件”');
     clipboard.writeImage(img);
   });
@@ -332,6 +350,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   ai.shutdown();
+  heic.shutdown();
   settings.flush();
 });
 app.on('window-all-closed', () => app.quit());

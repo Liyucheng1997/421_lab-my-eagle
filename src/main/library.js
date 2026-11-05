@@ -8,6 +8,7 @@
 //       metadata.json          单个素材的信息（名称、标签、文件夹、注释、评分、色板…）
 //       <名称>.<扩展名>         原文件
 //       <名称>_thumbnail.png   缩略图（小图片没有，直接用原图）
+//       <名称>_live.mov        苹果实况照片的动态部分（只有实况照片有，metadata 里 liveExt 记扩展名）
 //
 // 启动快的关键（和 Eagle 一样）：
 //   逐个读 images/*.info/metadata.json 要几万次小文件读取，素材库在 OneDrive / 机械盘上时非常慢。
@@ -90,6 +91,8 @@ async function pool(list, limit, fn) {
 const itemDir = (id) => path.join(root, 'images', `${id}.info`);
 const filePath = (it) => path.join(itemDir(it.id), `${it.name}.${it.ext}`);
 const thumbPath = (it) => path.join(itemDir(it.id), `${it.name}_thumbnail.png`);
+const liveName = (it, name = it.name) => `${name}_live.${it.liveExt}`;
+const livePath = (it) => path.join(itemDir(it.id), liveName(it));
 
 // 发给界面的素材：metadata 原样 + 文件 / 缩略图的地址
 // （几万个素材逐个 pathToFileURL 太慢，素材目录的 URL 前缀只算一次）
@@ -106,6 +109,7 @@ function view(it) {
     filePath: filePath(it),
     fileUrl: itemUrl(it, `${it.name}.${it.ext}`),
     thumbUrl: it._thumb ? `${itemUrl(it, `${it.name}_thumbnail.png`)}?v=${v}` : null,
+    liveUrl: it.liveExt ? itemUrl(it, liveName(it)) : null,
     _thumb: undefined,
   };
 }
@@ -191,13 +195,17 @@ async function loadItem(id) {
   data.tags = Array.isArray(data.tags) ? data.tags : [];
   data.folders = Array.isArray(data.folders) ? data.folders : [];
   // 文件名和 metadata 不一致时（外部改过），以实际文件为准
-  const original = files.find((f) => f !== 'metadata.json' && !f.endsWith('_thumbnail.png') && !f.endsWith('.tmp'));
+  const original = files.find((f) => f !== 'metadata.json' && !f.endsWith('_thumbnail.png') && !f.endsWith('.tmp') && !/_live\.\w+$/.test(f));
   if (original && !files.includes(`${data.name}.${data.ext}`)) {
     const s = splitName(original);
     data.name = s.name;
     data.ext = s.ext;
   }
   data._thumb = files.includes(`${data.name}_thumbnail.png`);
+  // 实况照片的视频：以目录里实际有没有 <名称>_live.* 为准
+  const live = files.find((f) => f.startsWith(`${data.name}_live.`));
+  if (live) data.liveExt = path.extname(live).slice(1).toLowerCase();
+  else delete data.liveExt;
   return data;
 }
 
@@ -339,6 +347,11 @@ async function addFile(src, opts = {}) {
   const dest = path.join(dir, `${name}${ext ? '.' + ext : ''}`);
   if (opts.buffer) await fsp.writeFile(dest, opts.buffer);
   else await fsp.copyFile(src, dest);
+  let liveExt;
+  if (opts.live) {
+    liveExt = splitName(opts.live).ext || 'mov';
+    await fsp.copyFile(opts.live, path.join(dir, `${name}_live.${liveExt}`));
+  }
   const st = await fsp.stat(dest);
   let srcStat = null;
   if (!opts.buffer) srcStat = await fsp.stat(src).catch(() => null);
@@ -363,6 +376,7 @@ async function addFile(src, opts = {}) {
     _thumb: false,
   };
   if (opts.star) it.star = opts.star;
+  if (liveExt) it.liveExt = liveExt;
   items.set(id, it);
   markItem(id);
   return it;
@@ -380,6 +394,8 @@ async function importPaths(paths, opts = {}, onProgress) {
       jobs.push(...files);
     } else jobs.push({ file: p, rel: [] });
   }
+  // 苹果实况照片：同一目录下同名的 HEIC/JPG + MOV 合成一个素材
+  const attached = await pairLivePhotos(jobs);
   let metaChanged = false;
   const created = [];
   let done = 0;
@@ -390,7 +406,7 @@ async function importPaths(paths, opts = {}, onProgress) {
       metaChanged = true;
     }
     try {
-      created.push(await addFile(job.file, { folders, tags: opts.tags }));
+      created.push(await addFile(job.file, { folders, tags: opts.tags, live: job.live }));
     } catch (e) {
       console.error('import', job.file, e.message);
     }
@@ -401,8 +417,157 @@ async function importPaths(paths, opts = {}, onProgress) {
     markMeta();
     emit('lib:meta', publicMeta());
   }
-  emitItems(created);
-  return created.map((i) => i.id);
+  const all = [...created, ...attached];
+  emitItems(all);
+  return all.map((i) => i.id);
+}
+
+// ---------- 苹果实况照片 ----------
+// 实况照片从 iPhone 导出后是两个文件：IMG_1234.HEIC（照片）+ IMG_1234.MOV（约 3 秒的视频），
+// 两边都写着同一个“内容标识符”（ContentIdentifier）：照片在苹果 MakerNote 里，视频在
+// com.apple.quicktime.content.identifier 里。能读到就按它配对，读不到再按“同名 + 视频不大”来认。
+const LIVE_IMAGE_EXT = new Set(['heic', 'heif', 'jpg', 'jpeg']);
+const LIVE_VIDEO_EXT = new Set(['mov']);
+const UUID_RE = /[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}/;
+const LIVE_GUESS_MAX = 30 * 1024 * 1024; // 没有标识符时，超过这个大小的 MOV 不当实况视频
+
+async function readHeadTail(file, size) {
+  const fh = await fsp.open(file, 'r');
+  try {
+    const { size: total } = await fh.stat();
+    if (total <= size * 2) {
+      const all = Buffer.alloc(total);
+      await fh.read(all, 0, total, 0);
+      return all;
+    }
+    const buf = Buffer.alloc(size * 2);
+    await fh.read(buf, 0, size, 0);
+    await fh.read(buf, size, size, total - size);
+    return buf;
+  } finally {
+    await fh.close();
+  }
+}
+
+async function liveContentId(file, kind) {
+  try {
+    const buf = await readHeadTail(file, kind === 'video' ? 2 * 1024 * 1024 : 1024 * 1024);
+    const marker = kind === 'video' ? 'com.apple.quicktime.content.identifier' : 'Apple iOS';
+    for (let k = buf.indexOf(marker); k >= 0; k = buf.indexOf(marker, k + 1)) {
+      const m = UUID_RE.exec(buf.toString('latin1', k, k + 16384));
+      if (m) return m[0];
+    }
+  } catch {}
+  return null;
+}
+
+// strict：必须两边都读到标识符且一致（用于和库里已有的照片配对，防止 IMG_1234 这种重名配错）
+async function isLivePair(imageFile, videoFile, strict) {
+  const [a, b] = await Promise.all([liveContentId(imageFile, 'image'), liveContentId(videoFile, 'video')]);
+  if (a && b) return a === b;
+  if (strict) return false;
+  const st = await fsp.stat(videoFile).catch(() => null);
+  return !!st && st.size <= LIVE_GUESS_MAX;
+}
+
+// 把导入列表里成对的 MOV 挂到照片上（job.live），并从列表里拿掉；
+// 剩下单独的 MOV 如果和库里已有的照片是一对（标识符一致），直接补进那个素材。返回补过的素材。
+async function pairLivePhotos(jobs) {
+  const groups = new Map();
+  jobs.forEach((job, i) => {
+    const { name, ext } = splitName(job.file);
+    const key = `${path.dirname(job.file).toLowerCase()}|${name.toLowerCase()}`;
+    if (!groups.has(key)) groups.set(key, { img: [], vid: [] });
+    if (LIVE_IMAGE_EXT.has(ext)) groups.get(key).img.push(i);
+    else if (LIVE_VIDEO_EXT.has(ext)) groups.get(key).vid.push(i);
+  });
+  const drop = new Set();
+  const lone = [];
+  const isHeif = (i) => /^hei[cf]$/.test(splitName(jobs[i].file).ext);
+  for (const g of groups.values()) {
+    if (g.vid.length !== 1) continue;
+    const v = g.vid[0];
+    if (!g.img.length) {
+      lone.push(v);
+      continue;
+    }
+    // 同名的 HEIC 和 JPG 都在时优先 HEIC（原片）
+    const imgs = [...g.img].sort((a, b) => isHeif(b) - isHeif(a));
+    for (const i of imgs) {
+      if (await isLivePair(jobs[i].file, jobs[v].file, false)) {
+        jobs[i].live = jobs[v].file;
+        drop.add(v);
+        break;
+      }
+    }
+  }
+  const attached = [];
+  for (const v of lone) {
+    const { name, ext } = splitName(jobs[v].file);
+    const lower = name.toLowerCase();
+    for (const it of items.values()) {
+      if (it.isDeleted || it.liveExt || it.name.toLowerCase() !== lower || !LIVE_IMAGE_EXT.has(it.ext)) continue;
+      if (!(await isLivePair(filePath(it), jobs[v].file, true))) continue;
+      try {
+        await fsp.copyFile(jobs[v].file, path.join(itemDir(it.id), `${it.name}_live.${ext}`));
+        it.liveExt = ext;
+        it.modificationTime = Date.now();
+        markItem(it.id);
+        attached.push(it);
+        drop.add(v);
+      } catch (e) {
+        console.error('attach live', e.message);
+      }
+      break;
+    }
+  }
+  for (const i of [...drop].sort((a, b) => b - a)) jobs.splice(i, 1);
+  return attached;
+}
+
+// 手动合成：把一个视频素材并进一张照片，成为实况照片；视频原来的素材目录移到系统回收站
+async function mergeLive(imageId, videoId) {
+  const img = items.get(imageId);
+  const vid = items.get(videoId);
+  if (!img || !vid) throw new Error('找不到素材');
+  if (img.liveExt) throw new Error('这张照片已经是实况照片了');
+  if (!['mov', 'mp4', 'm4v'].includes(vid.ext)) throw new Error('只能用 MOV / MP4 视频合成实况照片');
+  const src = filePath(vid);
+  const dest = path.join(itemDir(img.id), `${img.name}_live.${vid.ext}`);
+  try {
+    await fsp.rename(src, dest);
+  } catch {
+    await fsp.copyFile(src, dest);
+  }
+  img.liveExt = vid.ext;
+  img.tags = [...new Set([...img.tags, ...vid.tags])];
+  img.folders = [...new Set([...img.folders, ...vid.folders])];
+  if (!img.annotation && vid.annotation) img.annotation = vid.annotation;
+  img.modificationTime = Date.now();
+  markItem(img.id);
+  items.delete(vid.id);
+  dirty.delete(vid.id);
+  await flush();
+  try {
+    await shell.trashItem(itemDir(vid.id));
+  } catch {
+    await fsp.rm(itemDir(vid.id), { recursive: true, force: true }).catch(() => {});
+  }
+  emitItems([img], [vid.id]);
+}
+
+// 拆开：实况视频变回一个单独的视频素材，照片变回普通照片
+async function splitLive(id) {
+  const it = items.get(id);
+  if (!it || !it.liveExt) return null;
+  const src = livePath(it);
+  const vid = await addFile(src, { name: it.name, fileName: `${it.name}.${it.liveExt}`, folders: it.folders, tags: it.tags });
+  await fsp.rm(src, { force: true }).catch(() => {});
+  delete it.liveExt;
+  it.modificationTime = Date.now();
+  markItem(it.id);
+  emitItems([it, vid]);
+  return vid.id;
 }
 
 async function importBuffer(buffer, fileName, opts = {}) {
@@ -430,6 +595,7 @@ async function renameFiles(it, newName) {
   const newFile = path.join(itemDir(it.id), `${newName}.${it.ext}`);
   await fsp.rename(oldFile, newFile);
   if (it._thumb) await fsp.rename(oldThumb, path.join(itemDir(it.id), `${newName}_thumbnail.png`)).catch(() => {});
+  if (it.liveExt) await fsp.rename(livePath(it), path.join(itemDir(it.id), liveName(it, newName))).catch(() => {});
   it.name = newName;
 }
 
@@ -675,9 +841,12 @@ async function exportTo(ids, destDir) {
   for (const id of ids) {
     const it = items.get(id);
     if (!it) continue;
-    let dest = path.join(destDir, `${it.name}.${it.ext}`);
-    for (let k = 2; await exists(dest); k++) dest = path.join(destDir, `${it.name} (${k}).${it.ext}`);
-    await fsp.copyFile(filePath(it), dest);
+    let base = it.name;
+    const taken = async (b) => (await exists(path.join(destDir, `${b}.${it.ext}`))) || (!!it.liveExt && (await exists(path.join(destDir, `${b}.${it.liveExt}`))));
+    for (let k = 2; await taken(base); k++) base = `${it.name} (${k})`;
+    await fsp.copyFile(filePath(it), path.join(destDir, `${base}.${it.ext}`));
+    // 实况照片导出成苹果的标准形式：同名的照片 + MOV，导回相册软件还能认出来
+    if (it.liveExt) await fsp.copyFile(livePath(it), path.join(destDir, `${base}.${it.liveExt}`)).catch(() => {});
     n++;
   }
   return n;
@@ -721,6 +890,8 @@ module.exports = {
   deleteTag,
   starTag,
   exportTo,
+  mergeLive,
+  splitLive,
   filePathOf,
   thumbPathOf,
 };

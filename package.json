@@ -1,7 +1,7 @@
 {
   "name": "magpie",
   "productName": "Magpie",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Magpie 素材库 —— 参照 Eagle 的本地图片 / 视频 / 设计素材管理工具",
   "author": "Yucheng LI",
   "license": "MIT",
@@ -19,7 +19,8 @@
     "pack": "electron-builder --win --x64 --dir"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "heic-decode": "^2.1.0"
   },
   "devDependencies": {
     "electron": "^45.2.2",

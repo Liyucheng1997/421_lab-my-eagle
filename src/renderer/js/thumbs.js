@@ -1,5 +1,5 @@
 // 缩略图、尺寸、色板：交给 Chromium 解码（图片、SVG、视频首帧、字体样张），生成后回写主进程
-import { kindOf, bus } from './util.js';
+import { kindOf, bus, needsDecode } from './util.js';
 import { state } from './store.js';
 
 const THUMB = 600; // 缩略图长边
@@ -79,6 +79,7 @@ function toPng(canvas) {
 }
 
 async function fromImage(it) {
+  if (needsDecode(it)) return fromHeic(it);
   const img = await loadImage(it.fileUrl);
   let w = img.naturalWidth;
   let h = img.naturalHeight;
@@ -98,6 +99,20 @@ async function fromImage(it) {
   const animated = it.ext === 'gif' || it.ext === 'apng';
   if ((scale < 1 || it.size > 400 * 1024) && !animated && it.ext !== 'svg') out.png = await toPng(c);
   return out;
+}
+
+// HEIC：主进程解码成缩略图大小的 JPEG，尺寸用原图的；缩略图一定要生成（列表里没法直接显示原图）
+async function fromHeic(it) {
+  const r = await window.mag.items.decode(it.id, THUMB);
+  const url = URL.createObjectURL(new Blob([r.jpeg], { type: 'image/jpeg' }));
+  try {
+    const img = await loadImage(url);
+    const c = canvasOf(img.naturalWidth, img.naturalHeight);
+    c.getContext('2d').drawImage(img, 0, 0);
+    return { width: r.width, height: r.height, palettes: palette(c), png: await toPng(c) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 async function fromVideo(it) {

@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('mag', {
     openExternal: (url) => invoke('app:openExternal', url),
     setOverlay: (dark) => ipcRenderer.send('app:overlay', dark),
     pathForFile: (file) => webUtils.getPathForFile(file),
+    onNav: on('app:nav'),
   },
   settings: {
     get: () => invoke('settings:get'),
@@ -48,6 +49,9 @@ contextBridge.exposeInMainWorld('mag', {
     exportTo: (ids) => invoke('items:export', ids),
     copyFiles: (ids) => invoke('items:copyFiles', ids),
     copyImage: (id) => invoke('items:copyImage', id),
+    decode: (id, max) => invoke('items:decode', id, max),
+    mergeLive: (imageId, videoId) => invoke('items:mergeLive', imageId, videoId),
+    splitLive: (id) => invoke('items:splitLive', id),
     startDrag: (ids) => ipcRenderer.send('items:startDrag', ids),
   },
   folders: {

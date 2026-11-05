@@ -61,18 +61,45 @@ export const bus = createBus();
 
 // 文件类型
 const TYPES = {
-  image: ['jpg', 'jpeg', 'jfif', 'png', 'apng', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'],
+  image: ['jpg', 'jpeg', 'jfif', 'png', 'apng', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico', 'heic', 'heif'],
   video: ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv'],
   audio: ['mp3', 'wav', 'ogg', 'oga', 'm4a', 'flac', 'aac', 'opus'],
   font: ['ttf', 'otf', 'woff', 'woff2'],
   doc: ['pdf', 'txt', 'md', 'markdown', 'json', 'csv', 'log', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'html', 'htm', 'css', 'js', 'ts', 'py', 'xml', 'yml', 'yaml'],
-  design: ['psd', 'psb', 'ai', 'eps', 'sketch', 'fig', 'xd', 'cdr', 'afdesign', 'afphoto', 'blend', 'c4d', 'fbx', 'obj', 'dwg', 'tif', 'tiff', 'heic', 'raw', 'cr2', 'nef', 'arw', 'dng'],
+  design: ['psd', 'psb', 'ai', 'eps', 'sketch', 'fig', 'xd', 'cdr', 'afdesign', 'afphoto', 'blend', 'c4d', 'fbx', 'obj', 'dwg', 'tif', 'tiff', 'raw', 'cr2', 'nef', 'arw', 'dng'],
 };
 const EXT_KIND = {};
 for (const [k, list] of Object.entries(TYPES)) for (const e of list) EXT_KIND[e] = k;
 export const kindOf = (ext) => EXT_KIND[String(ext || '').toLowerCase()] || 'other';
 export const TEXT_EXT = new Set(['txt', 'md', 'markdown', 'json', 'csv', 'log', 'html', 'htm', 'css', 'js', 'ts', 'py', 'xml', 'yml', 'yaml']);
-export const KIND_LABEL = { image: '图片', video: '视频', audio: '音频', font: '字体', doc: '文档', design: '设计源文件', other: '其他' };
+// 苹果的 HEIC / HEIF：Chromium 不能直接显示，要让主进程解码成 JPEG
+export const needsDecode = (it) => it.ext === 'heic' || it.ext === 'heif';
+
+// 解码后的地址（blob:），同一张图同一尺寸只解一次；留最近几十张，旧的释放掉
+const decoded = new Map();
+export function decodedUrl(it, max = 0) {
+  const key = `${it.id}|${max}|${it.modificationTime || 0}`;
+  if (decoded.has(key)) {
+    const p = decoded.get(key);
+    decoded.delete(key);
+    decoded.set(key, p);
+    return p;
+  }
+  const p = window.mag.items.decode(it.id, max).then((r) => URL.createObjectURL(new Blob([r.jpeg], { type: 'image/jpeg' })));
+  p.catch(() => decoded.delete(key));
+  decoded.set(key, p);
+  while (decoded.size > 40) {
+    const [k, old] = decoded.entries().next().value;
+    decoded.delete(k);
+    old.then((u) => setTimeout(() => URL.revokeObjectURL(u), 30000)).catch(() => {});
+  }
+  return p;
+}
+
+// 能直接放进 <img> 的原图地址
+export const fullImageUrl = (it, max = 0) => (needsDecode(it) ? decodedUrl(it, max) : Promise.resolve(it.fileUrl));
+
+export const KIND_LABEL ={ image: '图片', video: '视频', audio: '音频', font: '字体', doc: '文档', design: '设计源文件', other: '其他' };
 
 // 颜色
 export const hex = ([r, g, b]) => '#' + [r, g, b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');

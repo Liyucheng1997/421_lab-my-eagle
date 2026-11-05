@@ -1,6 +1,6 @@
 // AI 助手面板：结合图片和素材信息，用本机 Claude Code 做分析（尤其是油画赏析），可以追问、写回注释和标签。
 // 主窗口里它占据右侧检查器的位置；全屏预览里它浮在右边，跟着当前预览的那一张走。
-import { h, esc, bus, fmtSize, kindOf } from './util.js';
+import { h, esc, bus, fmtSize, kindOf, needsDecode, fullImageUrl } from './util.js';
 import { icon } from './icons.js';
 import { state, folderPath, allTags } from './store.js';
 import { toast, confirmBox } from './ui.js';
@@ -211,7 +211,7 @@ function renderTarget() {
     return;
   }
   box.classList.remove('hidden');
-  const src = it.thumbUrl || (kindOf(it.ext) === 'image' ? it.fileUrl : null);
+  const src = it.thumbUrl || (kindOf(it.ext) === 'image' && !needsDecode(it) ? it.fileUrl : null);
   box.innerHTML = `${src ? `<img src="${esc(src)}" alt="">` : `<div class="ai-thumb-ph">${icon('image')}</div>`}<div class="t"><b title="${esc(it.name)}">${esc(it.name)}</b><span>${esc((it.ext || '').toUpperCase())}${it.width ? ` · ${it.width} × ${it.height}` : ''} · ${fmtSize(it.size)}</span></div>`;
 }
 
@@ -478,7 +478,8 @@ function loadImage(url) {
 
 async function prepareImage(it) {
   const k = kindOf(it.ext);
-  const srcs = [k === 'image' ? it.fileUrl : null, it.thumbUrl].filter(Boolean);
+  const full = k === 'image' ? await fullImageUrl(it, MAX_SIDE).catch(() => null) : null;
+  const srcs = [full, it.thumbUrl].filter(Boolean);
   for (const src of srcs) {
     try {
       const img = await loadImage(src);

@@ -1,8 +1,9 @@
 // 右侧检查器：单个素材的预览、色板、名称、注释、网址、标签、文件夹、评分、信息；多选时批量编辑
-import { h, esc, bus, fmtSize, fmtDate, fmtDuration, fmtNum, hex, kindOf } from './util.js';
+import { h, esc, bus, fmtSize, fmtDate, fmtDuration, fmtNum, hex, kindOf, needsDecode } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, selectedItems, setFilter, folderPath, allTags } from './store.js';
 import { popover, toast } from './ui.js';
+import { liveBadge, playLiveIn, stopLiveIn } from './peek.js';
 
 let root;
 let actions = {};
@@ -54,8 +55,8 @@ function refreshPassive(sel) {
 
 function previewHtml(it) {
   const k = kindOf(it.ext);
-  const src = it.thumbUrl || (k === 'image' ? it.fileUrl : null);
-  if (src) return `<img src="${esc(src)}" alt="">`;
+  const src = it.thumbUrl || (k === 'image' && !needsDecode(it) ? it.fileUrl : null);
+  if (src) return `<img src="${esc(src)}" alt="">${it.liveUrl ? liveBadge() : ''}`;
   return `<div class="ext-tile">${icon(kindIcon[k])}<b>${esc((it.ext || '?').toUpperCase())}</b></div>`;
 }
 
@@ -79,6 +80,7 @@ function renderSingle(body, it) {
       ${it.duration ? row('时长', fmtDuration(it.duration)) : ''}
       ${row('文件大小', fmtSize(it.size))}
       ${row('格式', (it.ext || '—').toUpperCase())}
+      ${it.liveUrl ? row('实况照片', `含 ${esc(it.liveExt.toUpperCase())} 动态视频`) : ''}
       ${row('添加日期', fmtDate(it.btime))}
       ${row('修改日期', fmtDate(it.mtime))}
       ${trash ? row('删除日期', fmtDate(it.deletedTime)) : ''}
@@ -90,6 +92,12 @@ function renderSingle(body, it) {
 
   body.querySelector('.insp-preview').addEventListener('dblclick', () => actions.preview(it.id));
   body.querySelector('.insp-preview').addEventListener('click', () => actions.preview(it.id));
+  // 实况照片：鼠标移到预览上就播放动态部分
+  if (it.liveUrl) {
+    const pv = body.querySelector('.insp-preview');
+    pv.addEventListener('mouseenter', () => playLiveIn(pv, it));
+    pv.addEventListener('mouseleave', () => stopLiveIn(pv));
+  }
   body.querySelectorAll('.palette button').forEach((b) => b.addEventListener('click', () => setFilter({ color: b.dataset.c.split(',').map(Number) })));
 
   const name = body.querySelector('.f-name');
@@ -154,7 +162,7 @@ function renderMulti(body, list) {
     <div class="insp-stack">${shown
       .map((it, i) => {
         const rot = [-8, 6, 0][i] ?? 0;
-        const src = it.thumbUrl || (kindOf(it.ext) === 'image' ? it.fileUrl : null);
+        const src = it.thumbUrl || (kindOf(it.ext) === 'image' && !needsDecode(it) ? it.fileUrl : null);
         const style = `transform:translate(-50%,-50%) rotate(${shown.length === 1 ? 0 : rot}deg) translate(${(i - 1) * 14}px,0)`;
         return src ? `<img src="${esc(src)}" style="${style}">` : `<div class="st-tile" style="${style}"><div class="ext-tile">${icon(kindIcon[kindOf(it.ext)])}<b>${esc(it.ext.toUpperCase())}</b></div></div>`;
       })

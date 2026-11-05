@@ -1,8 +1,9 @@
 // 素材网格：瀑布流 / 自适应 / 网格三种布局，只渲染可见区域，支持框选、多选、拖出到其他软件
-import { h, esc, bus, kindOf, fmtDuration } from './util.js';
+import { h, esc, bus, kindOf, fmtDuration, needsDecode } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, select, toggleSelect, selectRange, clearSelection, hasFilters, clearFilters } from './store.js';
 import { enqueue, needsDerive } from './thumbs.js';
+import { initPeek, hidePeek, liveBadge } from './peek.js';
 
 const GAP = 16;
 const PAD_TOP = 4;
@@ -81,13 +82,13 @@ function computeLayout() {
 
 // ---------- 卡片 ----------
 function sigOf(it, r) {
-  return `${it.thumbUrl}|${it.name}|${it.star || 0}|${it.width}|${it.noThumbnail ? 1 : 0}|${state.showName}|${Math.round(r.th)}|${state.layout}`;
+  return `${it.thumbUrl}|${it.name}|${it.star || 0}|${it.width}|${it.noThumbnail ? 1 : 0}|${it.liveUrl || ''}|${state.showName}|${Math.round(r.th)}|${state.layout}`;
 }
 
 function thumbHtml(it) {
   const k = kindOf(it.ext);
   let src = it.thumbUrl;
-  if (!src && k === 'image' && !needsDerive(it)) src = it.fileUrl;
+  if (!src && k === 'image' && !needsDerive(it) && !needsDecode(it)) src = it.fileUrl;
   let inner;
   if (src) inner = `<img src="${esc(src)}" loading="lazy" decoding="async" draggable="false" alt="">`;
   else if (needsDerive(it)) inner = '<div class="pending"></div>';
@@ -96,8 +97,11 @@ function thumbHtml(it) {
   if (k === 'video') badge = `<span class="badge">${icon('play')}${it.duration ? fmtDuration(it.duration) : (it.ext || '').toUpperCase()}</span>`;
   else if (src && ['gif', 'svg', 'apng'].includes(it.ext)) badge = `<span class="badge">${esc(it.ext.toUpperCase())}</span>`;
   else if (src && k !== 'image') badge = `<span class="badge">${esc((it.ext || '').toUpperCase())}</span>`;
+  if (it.liveUrl) badge = liveBadge();
   const stars = it.star ? `<span class="stars has">${Array.from({ length: it.star }, () => icon('star')).join('')}</span>` : '';
-  return inner + badge + stars;
+  // 右下角放大镜：鼠标停在上面就弹出大图预览，不用点开
+  const peek = src || k === 'video' ? `<span class="peek" title="悬停预览，点击打开">${icon('zoomIn')}</span>` : '';
+  return inner + badge + stars + peek;
 }
 
 function renderCard(node, it, r) {
@@ -272,6 +276,7 @@ function setupPointer() {
   wrap.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     wrap.focus({ preventScroll: true });
+    if (e.target.closest('.peek')) return; // 放大镜：点击打开查看器，不改选中
     const id = cardAt(e.target);
     moved = false;
     if (id) {
@@ -328,8 +333,18 @@ function setupPointer() {
   });
 
   wrap.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.peek')) return;
     const id = cardAt(e.target);
     if (id) opts.onOpen && opts.onOpen(id);
+  });
+
+  wrap.addEventListener('click', (e) => {
+    if (!e.target.closest('.peek')) return;
+    const id = cardAt(e.target);
+    if (!id) return;
+    hidePeek();
+    select([id]);
+    opts.onOpen && opts.onOpen(id);
   });
 
   wrap.addEventListener('contextmenu', (e) => {
@@ -362,6 +377,7 @@ export function initGrid(container, options) {
     if (canvas.clientWidth !== width) relayout();
   }).observe(wrap);
   setupPointer();
+  initPeek(wrap);
   // Ctrl + 滚轮调整缩略图大小
   wrap.addEventListener(
     'wheel',

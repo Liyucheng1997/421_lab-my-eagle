@@ -13,6 +13,7 @@ import { initUpdate } from './update.js';
 import { initAI, toggleAI, isAIOpen } from './ai.js';
 import { toast, menu, contextMenu, confirmBox, promptBox, isModalOpen, closePopovers } from './ui.js';
 import { droppedPaths, droppedLibraryIds, draggingOwn } from './dnd.js';
+import { initNav } from './nav.js';
 
 const app = document.getElementById('app');
 const mag = window.mag;
@@ -157,7 +158,13 @@ function itemMenu(e, id) {
     ]);
   }
   const folder = currentFolder();
-  const isImage = one && ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp', 'jfif'].includes(one.ext);
+  const isImage = one && ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp', 'jfif', 'heic', 'heif'].includes(one.ext);
+  // 选中一张照片 + 一个视频：可以手动合成实况照片（照片和 MOV 分开导入过的情况）
+  const livePair = items.length === 2 && (() => {
+    const img = items.find((i) => ['heic', 'heif', 'jpg', 'jpeg', 'png'].includes(i.ext) && !i.liveExt);
+    const vid = items.find((i) => ['mov', 'mp4', 'm4v'].includes(i.ext));
+    return img && vid ? { img, vid } : null;
+  })();
   contextMenu(e, [
     one && { label: '预览', icon: 'eye', shortcut: '空格', action: () => openViewer(one.id) },
     one && { label: '用默认程序打开', icon: 'external', shortcut: 'Enter', action: () => mag.items.open(one.id) },
@@ -177,6 +184,15 @@ function itemMenu(e, id) {
       children: [5, 4, 3, 2, 1, 0].map((n) => ({ label: n ? '★'.repeat(n) : '清除评分', shortcut: String(n), action: () => mag.items.update(ids, { star: n }) })),
     },
     one && { label: '重命名', icon: 'pencil', shortcut: 'F2', action: rename },
+    livePair && {
+      label: '合成为实况照片',
+      icon: 'live',
+      action: async () => {
+        const ok = await confirmBox({ title: '合成为实况照片？', message: `“${livePair.vid.name}.${livePair.vid.ext}”会并进“${livePair.img.name}.${livePair.img.ext}”，作为它的动态部分；视频原来的素材会被移除（文件移进照片里，不会丢）。`, okText: '合成' });
+        if (ok) run(() => mag.items.mergeLive(livePair.img.id, livePair.vid.id), '已合成实况照片，鼠标移到 LIVE 上就能播放');
+      },
+    },
+    one?.liveExt && { label: '拆分实况照片', icon: 'live', action: () => run(() => mag.items.splitLive(one.id), '已拆成一张照片和一个视频') },
     '-',
     { label: ids.length > 1 ? `删除 ${ids.length} 个素材` : '删除', icon: 'trash', danger: true, shortcut: 'Delete', action: () => deleteItems(ids) },
   ]);
@@ -447,6 +463,7 @@ async function boot() {
   applyTheme(theme);
   buildUI(settings);
   setupKeys();
+  initNav();
 
   mag.lib.onItems((d) => {
     applyItems(d);

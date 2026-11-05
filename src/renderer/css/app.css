@@ -119,6 +119,28 @@
 .card .stars { position: absolute; right: 8px; top: 8px; display: flex; gap: 1px; padding: 3px 5px; border-radius: 6px; background: rgba(0, 0, 0, 0.45); opacity: 0; transition: opacity 0.15s; }
 .card:hover .stars, .card .stars.has { opacity: 1; }
 .card .stars svg { width: 10px; height: 10px; color: var(--star); fill: var(--star); }
+/* 右下角放大镜：悬停弹出预览 */
+.card .peek { position: absolute; right: 7px; bottom: 7px; width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); color: #fff; opacity: 0; transform: scale(0.85); transition: opacity 0.15s, transform 0.15s var(--ease-out), background 0.15s; cursor: zoom-in; backdrop-filter: blur(6px); }
+.card .peek svg { width: 15px; height: 15px; }
+.card:hover .peek { opacity: 0.9; transform: none; }
+.card .peek:hover { opacity: 1; background: rgba(0, 0, 0, 0.7); }
+/* 实况照片 */
+.live-badge { position: absolute; left: 8px; top: 8px; z-index: 1; height: 20px; padding: 0 7px 0 5px; border-radius: 6px; background: rgba(0, 0, 0, 0.42); color: #fff; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; display: inline-flex; align-items: center; gap: 3px; backdrop-filter: blur(6px); cursor: default; }
+.live-badge svg { width: 13px; height: 13px; stroke-width: 1.6; }
+.live-badge.on svg { animation: livePulse 1.2s ease-in-out infinite; }
+@keyframes livePulse { 50% { transform: scale(0.82); } }
+video.live { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.25s; pointer-events: none; background: transparent; }
+video.live.playing { opacity: 1; }
+/* 悬停预览浮层 */
+.peek-pop { position: fixed; z-index: 1200; pointer-events: none; animation: peekIn 0.16s var(--ease-out); }
+.peek-pop.out { opacity: 0; transition: opacity 0.12s; }
+@keyframes peekIn { from { opacity: 0; transform: scale(0.97); } }
+.peek-media { position: relative; border-radius: 12px; overflow: hidden; background: var(--panel-2); box-shadow: var(--shadow-pop); }
+.peek-media img, .peek-media > video:not(.live) { width: 100%; height: 100%; object-fit: contain; display: block; }
+.peek-media.checker { background-color: #fff; background-image: linear-gradient(45deg, #eee 25%, transparent 25%), linear-gradient(-45deg, #eee 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #eee 75%), linear-gradient(-45deg, transparent 75%, #eee 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }
+.peek-cap { margin-top: 8px; display: flex; align-items: baseline; justify-content: center; gap: 8px; font-size: 12.5px; text-shadow: 0 1px 2px var(--bg); }
+.peek-cap b { font-weight: 600; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peek-cap span { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .card .cap { position: absolute; left: 2px; right: 2px; bottom: 0; height: 38px; padding-top: 7px; text-align: center; }
 .card .cap .nm { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .cap .sub { font-size: 11px; color: var(--text-3); margin-top: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -154,11 +176,13 @@
 .insp-preview { position: relative; border-radius: 12px; overflow: hidden; background: var(--panel-2); display: flex; align-items: center; justify-content: center; min-height: 120px; max-height: 240px; cursor: zoom-in; }
 .insp-preview img { max-width: 100%; max-height: 240px; display: block; object-fit: contain; }
 .insp-preview .ext-tile { position: static; height: 150px; width: 100%; }
+.insp-preview video.live { object-fit: contain; }
 .insp-stack { position: relative; height: 170px; margin: 6px 0; }
 .insp-stack img, .insp-stack .st-tile { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; object-fit: cover; border-radius: 12px; box-shadow: var(--shadow-lift); background: var(--fill); border: 3px solid var(--panel); }
 .palette { display: flex; height: 22px; border-radius: 7px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
-.palette button { border: 0; padding: 0; flex-basis: 0; min-width: 10px; transition: flex-grow 0.2s var(--ease-out); }
-.palette button:hover { flex-grow: 3 !important; }
+/* 悬停只描边、不改宽度：以前悬停时色块变宽，把鼠标下的位置挤给旁边的色块，两块来回抢 hover 就闪烁 */
+.palette button { border: 0; padding: 0; flex-basis: 0; min-width: 10px; cursor: pointer; transition: box-shadow 0.15s; }
+.palette button:hover { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.95), inset 0 0 0 3px rgba(0, 0, 0, 0.18); }
 .f-name { width: 100%; font-size: 15px; font-weight: 600; letter-spacing: -0.02em; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 5px 8px; margin: -5px -8px; width: calc(100% + 16px); outline: none; transition: border-color 0.15s, background 0.15s, box-shadow 0.15s; }
 .f-name:hover { background: var(--hover); }
 .f-name:focus { background: var(--panel); border-color: var(--primary); box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.15); }
@@ -221,6 +245,10 @@
 :root[data-theme='dark'] .viewer-stage { background: #0a0a0a; }
 .viewer-stage img.main { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; user-select: none; -webkit-user-drag: none; image-rendering: auto; }
 .viewer-stage.pixel img.main { image-rendering: pixelated; }
+.viewer-stage video.live-main { position: absolute; left: 0; top: 0; transform-origin: 0 0; object-fit: cover; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+.viewer-stage video.live-main.playing { opacity: 1; }
+.viewer-stage .live-badge { left: 16px; top: 14px; height: 26px; padding: 0 10px 0 7px; font-size: 11.5px; gap: 5px; border-radius: 8px; cursor: pointer; z-index: 3; }
+.viewer-stage .live-badge svg { width: 16px; height: 16px; }
 .viewer-stage.grab { cursor: grab; }
 .viewer-stage.grabbing { cursor: grabbing; }
 .viewer-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }

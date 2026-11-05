@@ -1,5 +1,5 @@
 // 全屏预览：图片可缩放拖动，视频 / 音频直接播放，字体看样张，PDF 和文本直接显示
-import { h, esc, fmtSize, kindOf, TEXT_EXT } from './util.js';
+import { h, esc, fmtSize, kindOf, TEXT_EXT, needsDecode, fullImageUrl } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, select } from './store.js';
 import { bus } from './util.js';
@@ -9,6 +9,7 @@ let list = [];
 let index = 0;
 let view = { scale: 1, x: 0, y: 0, fit: true };
 let img = null;
+let live = null; // 实况照片的视频，叠在图片上、跟着一起缩放
 let fontSeq = 0;
 
 export const isViewerOpen = () => !!el;
@@ -147,6 +148,9 @@ function onKey(e) {
   } else if ((k === 'a' || k === 'A') && !e.ctrlKey && !e.metaKey && !e.altKey) {
     handled();
     bus.emit('ai:toggle-request');
+  } else if ((k === 'l' || k === 'L') && live && !e.ctrlKey && !e.altKey) {
+    handled();
+    playLive(true);
   }
 }
 
@@ -162,6 +166,7 @@ function show() {
   stage.querySelectorAll(':scope > :not(.viewer-nav)').forEach((n) => n.remove());
   stage.classList.remove('grab', 'pixel');
   img = null;
+  live = null;
   if (!it) return closeViewer();
   el.dataset.id = it.id;
   bus.emit('viewer:item', it.id);
@@ -172,22 +177,30 @@ function show() {
   el.querySelector('.img-tools').classList.toggle('hidden', k !== 'image');
   if (k === 'image') {
     img = h(`<img class="main" draggable="false" alt="">`);
-    // 先放缩略图，原图加载好再换，切换时不会白一下
-    img.src = it.thumbUrl || it.fileUrl;
+    // 先放缩略图，原图加载好再换，切换时不会白一下（HEIC 要先在主进程解码）
+    const first = it.thumbUrl || (needsDecode(it) ? '' : it.fileUrl);
+    if (first) img.src = first;
     stage.appendChild(img);
     stage.classList.add('grab');
-    const full = new Image();
-    full.onload = () => {
-      if (!img || state.items.get(list[index]) !== it) return;
-      img.src = it.fileUrl;
-      img.dataset.w = full.naturalWidth || it.width || 800;
-      img.dataset.h = full.naturalHeight || it.height || 600;
-      stage.classList.toggle('pixel', Math.max(+img.dataset.w, +img.dataset.h) < 256);
-      if (view.fit) fit();
-    };
-    full.src = it.fileUrl;
+    const mine = img;
+    fullImageUrl(it)
+      .then((url) => {
+        const full = new Image();
+        full.onload = () => {
+          if (img !== mine) return;
+          img.src = url;
+          img.dataset.w = full.naturalWidth || it.width || 800;
+          img.dataset.h = full.naturalHeight || it.height || 600;
+          stage.classList.toggle('pixel', Math.max(+img.dataset.w, +img.dataset.h) < 256);
+          if (view.fit) fit();
+          else apply();
+        };
+        full.src = url;
+      })
+      .catch(() => {});
     img.dataset.w = it.width || 800;
     img.dataset.h = it.height || 600;
+    if (it.liveUrl) setupLive(stage, it);
     view.fit = true;
     fit();
   } else if (k === 'video') {
@@ -224,11 +237,56 @@ function stageSize() {
   return { w: s.clientWidth, h: s.clientHeight };
 }
 
+// 实况照片：打开时自动播放一遍（静音），之后鼠标移到左上角 LIVE 上再播放（有声音）
+function setupLive(stage, it) {
+  live = h(`<video class="live-main" src="${esc(it.liveUrl)}" muted playsinline preload="auto"></video>`);
+  const badge = h(`<span class="live-badge" title="实况照片：鼠标移到这里播放（L）">${icon('live')}LIVE</span>`);
+  stage.append(live, badge);
+  const v = live;
+  v.onended = () => {
+    v.classList.remove('playing');
+    badge.classList.remove('on');
+  };
+  badge.addEventListener('mouseenter', () => playLive(true));
+  badge.addEventListener('mouseleave', stopLive);
+  badge.addEventListener('mousedown', (e) => e.stopPropagation());
+  setTimeout(() => live === v && playLive(false), 350);
+}
+
+function playLive(sound) {
+  if (!live) return;
+  const badge = el.querySelector('.viewer-stage .live-badge');
+  live.muted = !sound;
+  live.currentTime = 0;
+  live.play().then(() => {
+    live?.classList.add('playing');
+    badge?.classList.add('on');
+  }).catch(() => {
+    // 浏览器不让有声自动播放时退回静音
+    if (sound && live) {
+      live.muted = true;
+      live.play().then(() => live?.classList.add('playing')).catch(() => {});
+    }
+  });
+}
+
+function stopLive() {
+  if (!live) return;
+  live.pause();
+  live.classList.remove('playing');
+  el.querySelector('.viewer-stage .live-badge')?.classList.remove('on');
+}
+
 function apply() {
   if (!img) return;
   img.style.width = `${img.dataset.w}px`;
   img.style.height = `${img.dataset.h}px`;
   img.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+  if (live) {
+    live.style.width = img.style.width;
+    live.style.height = img.style.height;
+    live.style.transform = img.style.transform;
+  }
   el.querySelector('.zoom').textContent = `${Math.round(view.scale * 100)}%`;
 }
 
