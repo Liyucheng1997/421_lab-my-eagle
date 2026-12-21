@@ -11,16 +11,21 @@ let view = { scale: 1, x: 0, y: 0, fit: true };
 let img = null;
 let live = null; // 实况照片的视频，叠在图片上、跟着一起缩放
 let fontSeq = 0;
+// Photos that are not library items (a phone's): { ids, item(id) → { id, name, ext, size, thumbUrl },
+// full(id) → Promise<url> }. They have no file to open or analyse, and no place in navigation history.
+let source = null;
 
 export const isViewerOpen = () => !!el;
 
-export function openViewer(id) {
-  list = state.view.map((i) => i.id);
+export function openViewer(id, from = null) {
+  if (el && source !== from) closeViewer();
+  source = from;
+  list = from ? from.ids : state.view.map((i) => i.id);
   index = Math.max(0, list.indexOf(id));
   const fresh = !el;
   if (!el) build();
   show();
-  if (fresh) bus.emit('viewer:open');
+  if (fresh && !source) bus.emit('viewer:open');
 }
 
 export function closeViewer() {
@@ -29,6 +34,9 @@ export function closeViewer() {
   el.remove();
   el = null;
   document.removeEventListener('keydown', onKey, true);
+  const from = source;
+  source = null;
+  if (from) return from.onClose?.(list[index]);
   bus.emit('viewer:close');
   const id = list[index];
   if (id && state.items.has(id)) select([id]);
@@ -55,6 +63,7 @@ function build() {
     </div>
   </div>`);
   document.body.appendChild(el);
+  if (source) el.querySelectorAll('[data-a=ai],[data-a=open]').forEach((b) => b.classList.add('hidden'));
   const stage = el.querySelector('.viewer-stage');
   el.querySelector('[data-a=close]').onclick = closeViewer;
   el.querySelector('[data-a=open]').onclick = () => window.mag.items.open(list[index]);
@@ -142,10 +151,10 @@ function onKey(e) {
   } else if (k === '1') {
     handled();
     actual();
-  } else if (k === 'Enter') {
+  } else if (k === 'Enter' && !source) {
     handled();
     window.mag.items.open(list[index]);
-  } else if ((k === 'a' || k === 'A') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  } else if ((k === 'a' || k === 'A') && !source && !e.ctrlKey && !e.metaKey && !e.altKey) {
     handled();
     bus.emit('ai:toggle-request');
   } else if ((k === 'l' || k === 'L') && live && !e.ctrlKey && !e.altKey) {
@@ -161,7 +170,7 @@ function go(d) {
 }
 
 function show() {
-  const it = state.items.get(list[index]);
+  const it = source ? source.item(list[index]) : state.items.get(list[index]);
   const stage = el.querySelector('.viewer-stage');
   stage.querySelectorAll(':scope > :not(.viewer-nav)').forEach((n) => n.remove());
   stage.classList.remove('grab', 'pixel');
@@ -169,7 +178,7 @@ function show() {
   live = null;
   if (!it) return closeViewer();
   el.dataset.id = it.id;
-  bus.emit('viewer:item', it.id);
+  if (!source) bus.emit('viewer:item', it.id);
   el.querySelector('.title b').textContent = `${it.name}.${it.ext}`;
   el.querySelector('.title span').textContent = `${index + 1} / ${list.length} · ${it.width ? `${it.width} × ${it.height} · ` : ''}${fmtSize(it.size)}`;
   el.querySelectorAll('.viewer-nav').forEach((b) => b.classList.toggle('hidden', list.length < 2));
@@ -178,12 +187,12 @@ function show() {
   if (k === 'image') {
     img = h(`<img class="main" draggable="false" alt="">`);
     // 先放缩略图，原图加载好再换，切换时不会白一下（HEIC 要先在主进程解码）
-    const first = it.thumbUrl || (needsDecode(it) ? '' : it.fileUrl);
+    const first = it.thumbUrl || (needsDecode(it) || source ? '' : it.fileUrl);
     if (first) img.src = first;
     stage.appendChild(img);
     stage.classList.add('grab');
     const mine = img;
-    fullImageUrl(it)
+    (source ? source.full(it.id) : fullImageUrl(it))
       .then((url) => {
         const full = new Image();
         full.onload = () => {

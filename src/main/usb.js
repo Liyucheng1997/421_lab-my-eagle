@@ -48,7 +48,10 @@ function register({ app, ipcMain, library, send }) {
   let child = null, timer = null, quitting = false;
   function run() {
     const started = Date.now();
-    child = spawn(exe, [cache], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    // Test hook: MAGPIE_USB_FAKE=<script> runs a stand-in device helper (Node) instead of MagpieUsb.exe.
+    child = process.env.MAGPIE_USB_FAKE
+      ? spawn(process.execPath, [process.env.MAGPIE_USB_FAKE], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
+      : spawn(exe, [cache], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const current = child;
     const stream = stdio(current);
     phone.accept(stream);
@@ -64,7 +67,7 @@ function register({ app, ipcMain, library, send }) {
     current.on('exit', again);
     current.on('error', again);
   }
-  if (process.platform === 'win32' && fs.existsSync(exe)) run();
+  if (process.env.MAGPIE_USB_FAKE || (process.platform === 'win32' && fs.existsSync(exe))) run();
   const handlers = {
     state: () => ({ ...phone.status(), items: [...phone.photos.values()] }),
     refresh: () => phone.refresh(),

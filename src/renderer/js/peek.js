@@ -55,11 +55,11 @@ export function hidePeek() {
   setTimeout(() => el.remove(), 120);
 }
 
-// 预览框放在卡片左右空间大的那一边；两边都太窄就放在窗口中间
-function placeBox(card, w, hh) {
+// 预览框放在缩略图左右空间大的那一边；两边都太窄就放在窗口中间
+function placeBox(thumb, w, hh) {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  const r = card.querySelector('.thumb').getBoundingClientRect();
+  const r = thumb.getBoundingClientRect();
   const left = r.left - GAP - MARGIN;
   const right = W - r.right - GAP - MARGIN;
   const side = Math.max(left, right) >= 320 ? (right >= left ? 'right' : 'left') : 'center';
@@ -87,7 +87,7 @@ function showPeek(id, card) {
   const my = ++seq;
   const w = it.width || 800;
   const hh = it.height || 600;
-  const { x, y, bw, bh } = placeBox(card, w, hh);
+  const { x, y, bw, bh } = placeBox(card.querySelector('.thumb'), w, hh);
   const checker = ['png', 'svg', 'gif', 'webp', 'ico', 'apng', 'avif'].includes(it.ext) && k === 'image';
   let media = '';
   if (k === 'video') media = `<video src="${esc(it.fileUrl)}" ${thumb ? `poster="${esc(thumb)}"` : ''} autoplay muted loop playsinline></video>`;
@@ -120,6 +120,23 @@ function showPeek(id, card) {
       live.play().then(() => live.classList.add('playing')).catch(() => {});
     }, 250);
   }
+}
+
+// 不是素材库里的图（手机上的照片）：先显示 src，upgrade() 给出大图后换上
+export function peekImage(thumb, key, { w, h: hh, src, name, info, upgrade }) {
+  if (curId === key && pop) return;
+  hidePeek();
+  curId = key;
+  const my = ++seq;
+  const { x, y, bw, bh } = placeBox(thumb, w, hh);
+  pop = h(`<div class="peek-pop" style="left:${x}px;top:${y}px;width:${bw}px">
+    <div class="peek-media" style="height:${bh}px"><img alt=""></div>
+    <div class="peek-cap"><b>${esc(name)}</b><span>${esc(info || '')}</span></div>
+  </div>`);
+  const img = pop.querySelector('img');
+  if (src) img.src = src;
+  document.body.appendChild(pop);
+  upgrade?.().then((url) => my === seq && (img.src = url)).catch(() => {});
 }
 
 // 在一张缩略图上播放实况照片的动态部分（鼠标离开就停）

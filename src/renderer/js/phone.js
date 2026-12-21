@@ -3,6 +3,8 @@ import { icon } from './icons.js';
 import { state, setSection, folderPath } from './store.js';
 import { confirmBox, modal, toast, isModalOpen } from './ui.js';
 import { cleanErr } from './pages.js';
+import { openViewer, closeViewer, isViewerOpen } from './viewer.js';
+import { peekImage, hidePeek } from './peek.js';
 
 const error = e => toast(cleanErr(e), 'error', 4800);
 const url = bytes => URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
@@ -51,7 +53,8 @@ export function initPhone(app, kind = 'phone') {
   const active = () => state.section === kind;
   const selection = new Set(), cache = new Map(), loading = new Set();
   let status = {}, items = [], view = [], anchor = null, busy = false, progress = '', indexed = false;
-  let generation = 0, expiry, version = 0, pairing = false, previewModal, problem = '';
+  let generation = 0, expiry, version = 0, pairing = false, problem = '', byId = new Map();
+  const big = new Map(); // id → blob URL of the large preview, shared by hover preview and viewer
 
   function resetPair() {
     if (usb) return;
@@ -106,7 +109,10 @@ export function initPhone(app, kind = 'phone') {
     if (s.connected) resetPair();
     else {
       generation++;
-      previewModal?.close();
+      if (active() && isViewerOpen()) closeViewer();
+      hidePeek();
+      for (const value of big.values()) value.then(u => URL.revokeObjectURL(u), () => {});
+      big.clear();
       for (const value of cache.values()) URL.revokeObjectURL(value);
       cache.clear();
       selection.clear();
@@ -121,6 +127,7 @@ export function initPhone(app, kind = 'phone') {
   }
   function index(next) {
     indexed = true;
+    byId = new Map(next.map(i => [i.id, i]));
     if (next.length) problem = '';
     items = next;
     nav.querySelector('.count').textContent = fmtNum(next.length);
@@ -191,9 +198,17 @@ export function initPhone(app, kind = 'phone') {
       const item = view[i];
       let node = old.get(item.id);
       if (!node) {
-        node = h('<div class="ph-photo" draggable="true"><img draggable="false" alt=""><span></span></div>');
+        node = h(`<div class="ph-photo" draggable="true"><div class="ph-thumb"><img draggable="false" alt="">
+          <span class="peek" title="悬停预览，点击打开">${icon('zoomIn')}</span></div><span class="ph-name"></span></div>`);
         node.dataset.id = item.id;
-        node.querySelector('span').textContent = item.name;
+        node.querySelector('.ph-name').textContent = item.name;
+        // Same as library cards: hover the magnifier for a large preview, click it for the zoomable viewer.
+        const peek = node.querySelector('.peek');
+        let wait;
+        peek.onmouseenter = () => { clearTimeout(wait); wait = setTimeout(() => hover(item, node), 120); };
+        peek.onmouseleave = () => { clearTimeout(wait); hidePeek(); };
+        peek.onclick = e => { e.stopPropagation(); hidePeek(); show(item.id); };
+        peek.ondblclick = e => e.stopPropagation();
         node.title = item.name + ' · ' + fmtSize(item.size);
         node.classList.toggle('chosen', selection.has(item.id));
         node.onclick = e => {
@@ -208,7 +223,7 @@ export function initPhone(app, kind = 'phone') {
           }
           controls();
         };
-        node.ondblclick = () => preview(item);
+        node.ondblclick = () => show(item.id);
         node.ondragstart = e => {
           if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); controls(); }
           e.dataTransfer.setData('application/x-magpie-phone', 'selection');
@@ -222,17 +237,56 @@ export function initPhone(app, kind = 'phone') {
     for (const node of old.values()) node.remove();
     loadVisible();
   }
-  async function preview(item) {
-    const body = h('<div class="ph-preview">正在获取高清预览…</div>');
-    let src;
-    previewModal = modal({ title: item.name, body, width: 940, onClose: () => { if (src) URL.revokeObjectURL(src); } });
-    try {
-      const bytes = await api.preview(item.id, true);
-      if (!body.isConnected) return;
-      const image = new Image();
-      image.src = src = url(bytes);
-      body.replaceChildren(image);
-    } catch (e) { body.textContent = cleanErr(e); }
+  // Large preview from the phone (HEIC already decoded), kept for the dozen most recent photos.
+  function large(id) {
+    if (big.has(id)) {
+      const p = big.get(id);
+      big.delete(id);
+      big.set(id, p);
+      return p;
+    }
+    const gen = generation;
+    const p = api.preview(id, true).then(bytes => {
+      if (gen !== generation) throw Error('设备已断开');
+      return url(bytes);
+    });
+    p.catch(() => big.get(id) === p && big.delete(id));
+    big.set(id, p);
+    while (big.size > 12) {
+      const [first, old] = big.entries().next().value;
+      big.delete(first);
+      old.then(u => setTimeout(() => URL.revokeObjectURL(u), 5000), () => {});
+    }
+    return p;
+  }
+  function hover(item, node) {
+    const thumb = node.querySelector('.ph-thumb'), img = thumb.querySelector('img');
+    // Real dimensions are unknown until the large preview arrives: use the thumbnail's shape, scaled up.
+    const w = (img.naturalWidth || 4) * 100, hh = (img.naturalHeight || 3) * 100;
+    peekImage(thumb, 'phone:' + item.id, { w, h: hh, src: cache.get(item.id), name: item.name,
+      info: (item.live ? '实况照片 · ' : '') + fmtSize(item.size), upgrade: () => large(item.id) });
+  }
+  function show(id) {
+    if (!byId.has(id)) return;
+    hidePeek();
+    openViewer(id, {
+      ids: view.map(i => i.id),
+      item: key => {
+        const p = byId.get(key);
+        if (!p) return null;
+        const dot = p.name.lastIndexOf('.');
+        return { id: key, name: dot > 0 ? p.name.slice(0, dot) : p.name, ext: dot > 0 ? p.name.slice(dot + 1) : '',
+          size: p.size, thumbUrl: cache.get(key) || '' };
+      },
+      full: key => large(key),
+      onClose: key => {
+        if (!byId.has(key)) return;
+        selection.clear();
+        selection.add(key);
+        anchor = key;
+        controls();
+      },
+    });
   }
   function choose(mode, target) {
     if (busy || !selection.size || !status.connected) return;
@@ -292,7 +346,7 @@ export function initPhone(app, kind = 'phone') {
     controls();
   };
   for (const op of ['copy','move','trash']) action(op).onclick = () => choose(op);
-  scroll.onscroll = draw;
+  scroll.onscroll = () => { hidePeek(); draw(); };
   new ResizeObserver(draw).observe(scroll);
   album.onchange = search.oninput = () => filter(true);
   bus.on('phone:drop', id => { if (active()) choose(null, id); });
@@ -317,11 +371,11 @@ export function initPhone(app, kind = 'phone') {
     else if (!usb && !s.remembered) pair();
   });
   document.addEventListener('keydown', e => {
-    if (!active() || isModalOpen() || /INPUT|SELECT/.test(e.target.tagName)) return;
+    if (!active() || isModalOpen() || isViewerOpen() || /INPUT|SELECT/.test(e.target.tagName)) return;
     if (e.key === 'Delete') choose('trash');
     if (e.key === 'Escape') { selection.clear(); controls(); }
     if (e.ctrlKey && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }
-    if (e.key === ' ' && selection.size) { e.preventDefault(); preview(view.find(i => selection.has(i.id))); }
+    if (e.key === ' ' && selection.size) { e.preventDefault(); show(anchor && selection.has(anchor) ? anchor : view.find(i => selection.has(i.id)).id); }
   });
   api.onProgress(p => { progress = p; controls(); });
   api.onStatus(showStatus);

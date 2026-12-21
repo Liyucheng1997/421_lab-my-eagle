@@ -38,7 +38,7 @@ if (!env.JAVA_HOME && existsSync('C:/Android/jdk17')) env.JAVA_HOME = 'C:\\Andro
 if (!env.ANDROID_HOME && existsSync('F:/Android/Sdk')) env.ANDROID_HOME = 'F:\\Android\\Sdk'
 try {
   console.log(`\n▶ 打包安卓手机端 ${phoneVersion}`)
-  run('gradlew.bat assemblePreview -q', { cwd: 'android', env })
+  run('.\\gradlew.bat assemblePreview -q', { cwd: 'android', env })
   apk = `dist/Magpie-Phone-Android-${phoneVersion}.apk`
   copyFileSync('android/app/build/outputs/apk/preview/app-preview.apk', apk)
 } catch { console.error('⚠ 安卓手机端没有打包（缺 JDK 17 / Android SDK？），这次只发布电脑端') }
