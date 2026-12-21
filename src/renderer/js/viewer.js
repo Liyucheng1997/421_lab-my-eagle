@@ -192,21 +192,26 @@ function show() {
     stage.appendChild(img);
     stage.classList.add('grab');
     const mine = img;
-    (source ? source.full(it.id) : fullImageUrl(it))
-      .then((url) => {
-        const full = new Image();
-        full.onload = () => {
-          if (img !== mine) return;
-          img.src = url;
-          img.dataset.w = full.naturalWidth || it.width || 800;
-          img.dataset.h = full.naturalHeight || it.height || 600;
-          stage.classList.toggle('pixel', Math.max(+img.dataset.w, +img.dataset.h) < 256);
-          if (view.fit) fit();
-          else apply();
-        };
-        full.src = url;
-      })
-      .catch(() => {});
+    // Sharper and sharper: a phone photo comes as a quick large preview, then the original.
+    const steps = source ? [source.large?.(it.id), source.full(it.id)] : [fullImageUrl(it)];
+    let shown = -1;
+    steps.forEach((step, rank) => step?.then((url) => {
+      const full = new Image();
+      full.onload = () => {
+        if (img !== mine || rank < shown) return;
+        shown = rank;
+        const w = full.naturalWidth || it.width || 800;
+        // Already zoomed in: keep the picture the same size on screen, just sharper.
+        if (!view.fit) view.scale *= +img.dataset.w / w;
+        img.src = url;
+        img.dataset.w = w;
+        img.dataset.h = full.naturalHeight || it.height || 600;
+        stage.classList.toggle('pixel', Math.max(+img.dataset.w, +img.dataset.h) < 256);
+        if (view.fit) fit();
+        else apply();
+      };
+      full.src = url;
+    }).catch(() => {}));
     img.dataset.w = it.width || 800;
     img.dataset.h = it.height || 600;
     if (it.liveUrl) setupLive(stage, it);

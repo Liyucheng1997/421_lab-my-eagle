@@ -55,6 +55,7 @@ export function initPhone(app, kind = 'phone') {
   let status = {}, items = [], view = [], anchor = null, busy = false, progress = '', indexed = false;
   let generation = 0, expiry, version = 0, pairing = false, problem = '', byId = new Map();
   const big = new Map(); // id → blob URL of the large preview, shared by hover preview and viewer
+  const orig = new Map(); // id → blob URL of the full-resolution original, for the viewer (a few only: they are big)
 
   function resetPair() {
     if (usb) return;
@@ -111,8 +112,10 @@ export function initPhone(app, kind = 'phone') {
       generation++;
       if (active() && isViewerOpen()) closeViewer();
       hidePeek();
-      for (const value of big.values()) value.then(u => URL.revokeObjectURL(u), () => {});
-      big.clear();
+      for (const map of [big, orig]) {
+        for (const value of map.values()) value.then(u => URL.revokeObjectURL(u), () => {});
+        map.clear();
+      }
       for (const value of cache.values()) URL.revokeObjectURL(value);
       cache.clear();
       selection.clear();
@@ -237,28 +240,31 @@ export function initPhone(app, kind = 'phone') {
     for (const node of old.values()) node.remove();
     loadVisible();
   }
-  // Large preview from the phone (HEIC already decoded), kept for the dozen most recent photos.
-  function large(id) {
-    if (big.has(id)) {
-      const p = big.get(id);
-      big.delete(id);
-      big.set(id, p);
+  // Images fetched from the phone as blob URLs, most recent kept: large previews (HEIC already decoded)
+  // for hovering and the viewer's first step, originals for the viewer's 1:1.
+  function fetched(map, limit, id, load) {
+    if (map.has(id)) {
+      const p = map.get(id);
+      map.delete(id);
+      map.set(id, p);
       return p;
     }
     const gen = generation;
-    const p = api.preview(id, true).then(bytes => {
+    const p = load(id).then(bytes => {
       if (gen !== generation) throw Error('设备已断开');
       return url(bytes);
     });
-    p.catch(() => big.get(id) === p && big.delete(id));
-    big.set(id, p);
-    while (big.size > 12) {
-      const [first, old] = big.entries().next().value;
-      big.delete(first);
+    p.catch(() => map.get(id) === p && map.delete(id));
+    map.set(id, p);
+    while (map.size > limit) {
+      const [first, old] = map.entries().next().value;
+      map.delete(first);
       old.then(u => setTimeout(() => URL.revokeObjectURL(u), 5000), () => {});
     }
     return p;
   }
+  const large = id => fetched(big, 12, id, key => api.preview(key, true));
+  const original = id => fetched(orig, 4, id, key => api.original(key));
   function hover(item, node) {
     const thumb = node.querySelector('.ph-thumb'), img = thumb.querySelector('img');
     // Real dimensions are unknown until the large preview arrives: use the thumbnail's shape, scaled up.
@@ -278,7 +284,8 @@ export function initPhone(app, kind = 'phone') {
         return { id: key, name: dot > 0 ? p.name.slice(0, dot) : p.name, ext: dot > 0 ? p.name.slice(dot + 1) : '',
           size: p.size, thumbUrl: cache.get(key) || '' };
       },
-      full: key => large(key),
+      large: key => large(key),
+      full: key => original(key),
       onClose: key => {
         if (!byId.has(key)) return;
         selection.clear();

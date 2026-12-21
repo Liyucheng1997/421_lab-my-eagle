@@ -9,6 +9,7 @@ const secret = () => randomBytes(32).toString('base64url');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const MAX_IMAGE = 128 * 1024 * 1024;
 const formats = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|dng|tiff?)$/i;
+const viewable = /\.(jpe?g|png|gif|webp|avif|bmp|hei[cf])$/i; // what the viewer can show once HEIC is decoded
 // Hyper-V/WSL/VM switches only exist inside this PC; a phone on Wi-Fi can never reach them.
 const hostOnly = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|vboxnet|Docker|Loopback/i;
 const unlikely = /virtual|vpn|tap|tun|tailscale|zerotier|radmin|hamachi/i;
@@ -256,6 +257,16 @@ class Phone {
       write(this.peer, { op, req, ...body });
     });
   }
+  // Full resolution for the viewer: the verified original, HEIC decoded at full size.
+  // Formats Chromium cannot show (DNG, TIFF) and huge files stay on the large preview.
+  async original(id) {
+    const item = this.photos.get(id);
+    if (!item) throw Error('照片已变动');
+    if (!viewable.test(item.name) || item.size > 64 * 1024 * 1024) return this.preview(id, true);
+    const { bytes, sha256 } = await this.request('original', { id });
+    if (!bytes || bytes.length !== item.size || hash(bytes) !== sha256) throw Error('原图传输校验失败');
+    return /\.hei[cf]$/i.test(item.name) ? this.heic.decodeBuffer(bytes, 0) : bytes;
+  }
   async preview(id, large) {
     if (!this.photos.has(id)) throw Error('照片已变动');
     const { bytes } = await this.request(large ? 'preview' : 'thumb', { id });
@@ -340,6 +351,7 @@ function register({ app, ipcMain, safeStorage, library, send }) {
       }
     }
   });
+  phone.heic = require('./heic');
   const ready = (async () => {
     if (!fs.existsSync(file)) return;
     const saved = JSON.parse((await safeStorage.decryptStringAsync(fs.readFileSync(file))).result);
@@ -355,6 +367,7 @@ function register({ app, ipcMain, safeStorage, library, send }) {
     stop: () => phone.stop(),
     refresh: () => phone.refresh(),
     preview: (id, large) => phone.preview(id, large),
+    original: id => phone.original(id),
     transfer: opts => phone.transfer(opts),
   };
   for (const [action, fn] of Object.entries(handlers)) {

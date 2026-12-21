@@ -72,6 +72,7 @@ function register({ app, ipcMain, library, send }) {
     state: () => ({ ...phone.status(), items: [...phone.photos.values()] }),
     refresh: () => phone.refresh(),
     preview: (id, large) => phone.preview(id, large),
+    original: id => phone.original(id),
     transfer: opts => phone.transfer(opts),
   };
   for (const [action, fn] of Object.entries(handlers)) ipcMain.handle('usb:' + action, (_, ...args) => fn(...args));

@@ -135,3 +135,21 @@ test('a remembered phone reconnecting replaces its stale socket', { timeout: 100
   first.destroy();
   second.destroy();
 });
+
+test('viewer original: verified bytes, HEIC decoded at full size, DNG falls back to the large preview', async () => {
+  const phone = new Phone({}, () => {});
+  const heic = Buffer.from('heic bytes'), jpeg = Buffer.from('jpeg bytes');
+  const files = { 'a.JPG': jpeg, 'b.HEIC': heic, 'c.DNG': jpeg };
+  for (const [name, data] of Object.entries(files)) phone.photos.set(name, { id: name, name, size: data.length, album: 'x' });
+  let bad = false;
+  phone.request = async (op, { id }) => {
+    if (op === 'preview') return { bytes: Buffer.from('preview of ' + id) };
+    return { bytes: files[id], sha256: bad ? 'nope' : createHash('sha256').update(files[id]).digest('hex') };
+  };
+  phone.heic = { decodeBuffer: async (data, max) => Buffer.from('decoded ' + data + ' max ' + max) };
+  assert.deepEqual(await phone.original('a.JPG'), jpeg);
+  assert.equal(String(await phone.original('b.HEIC')), 'decoded heic bytes max 0');
+  assert.equal(String(await phone.original('c.DNG')), 'preview of c.DNG');
+  bad = true;
+  await assert.rejects(phone.original('a.JPG'), /校验/);
+});
