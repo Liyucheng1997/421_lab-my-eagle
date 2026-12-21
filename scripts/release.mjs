@@ -34,7 +34,8 @@ let apk = null
 const gradle = readFileSync('android/app/build.gradle', 'utf8')
 const phoneVersion = (gradle.match(/versionName '([^']+)'/) || [])[1]
 const env = { ...process.env }
-if (!env.JAVA_HOME && existsSync('C:/Android/jdk17')) env.JAVA_HOME = 'C:\\Android\\jdk17'
+// Gradle 8.9 needs JDK 17: a system JAVA_HOME pointing at a newer JDK makes the build fail
+if (existsSync('C:/Android/jdk17')) env.JAVA_HOME = 'C:\\Android\\jdk17'
 if (!env.ANDROID_HOME && existsSync('F:/Android/Sdk')) env.ANDROID_HOME = 'F:\\Android\\Sdk'
 try {
   console.log(`\n▶ 打包安卓手机端 ${phoneVersion}`)
