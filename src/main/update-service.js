@@ -3,7 +3,7 @@
 const { app, net } = require('electron');
 const settings = require('./settings');
 
-const REPO = 'Liyucheng1997/magpie';
+const REPO = 'Liyucheng1997/421_lab-my-eagle';
 const FIRST_CHECK_DELAY = 15 * 1000;
 const CHECK_INTERVAL = 4 * 60 * 60 * 1000;
 

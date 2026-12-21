@@ -27,7 +27,7 @@ export function initToolbar(container, contentEl, acts) {
     <input type="range" class="size-slider no-drag" min="100" max="480" step="10" title="缩略图大小（Ctrl + 滚轮）">
     <button class="tb-btn no-drag" data-a="ai" title="AI 助手（A）">${icon('sparkles')}</button>
     <button class="tb-btn no-drag" data-a="inspector" title="显示 / 隐藏信息面板（Ctrl + I）">${icon('panelRight')}</button>
-    <button class="btn btn-primary btn-sm no-drag" data-a="import">${icon('plus')}导入</button>
+    <button class="btn btn-primary btn-sm no-drag" data-a="import" title="导入" aria-label="导入">${icon('plus')}导入</button>
   </header>`);
   container.appendChild(bar);
   filterbar = h('<div class="filterbar hidden"></div>');

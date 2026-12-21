@@ -257,7 +257,7 @@ function tagEditor(box, list) {
     sug = popover(el, { anchor: box, level: 0, cls: 'menu-pop' });
     if (!sug) sug = popover(el, { anchor: box, level: 0, cls: 'menu-pop' });
   };
-  const hl = () => sug?.el.querySelectorAll('.menu-item').forEach((r, i) => (r.style.background = i === active ? 'var(--primary)' : '', r.style.color = i === active ? '#fff' : ''));
+  const hl = () => sug?.el.querySelectorAll('.menu-item').forEach((r, i) => r.classList.toggle('highlighted', i === active));
   input.addEventListener('focus', () => {
     box.classList.add('focus');
     showSuggest();

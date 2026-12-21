@@ -28,9 +28,10 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+// Windows 标题栏与渲染层的 --bg、--text 和 --bar-h 保持一致。
 const OVERLAY = {
-  light: { color: '#f5f5f7', symbolColor: '#1d1d1f', height: 52 },
-  dark: { color: '#000000', symbolColor: '#f5f5f7', height: 52 },
+  light: { color: '#f4f3f0', symbolColor: '#242321', height: 64 },
+  dark: { color: '#1b1a19', symbolColor: '#f3f2ef', height: 64 },
 };
 
 function createWindow() {
@@ -42,6 +43,7 @@ function createWindow() {
     return x >= b.x - 50 && y >= b.y - 50 && x < b.x + b.width && y < b.y + b.height;
   });
   nativeTheme.themeSource = s.theme || 'system';
+  const overlay = nativeTheme.shouldUseDarkColors ? OVERLAY.dark : OVERLAY.light;
   win = new BrowserWindow({
     width,
     height,
@@ -51,10 +53,10 @@ function createWindow() {
     minHeight: 560,
     show: false,
     title: 'Magpie',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#f5f5f7',
+    backgroundColor: overlay.color,
     icon: path.join(__dirname, '../../build/icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: nativeTheme.shouldUseDarkColors ? OVERLAY.dark : OVERLAY.light,
+    titleBarOverlay: overlay,
     webPreferences: {
       preload: path.join(__dirname, '../preload.js'),
       contextIsolation: true,

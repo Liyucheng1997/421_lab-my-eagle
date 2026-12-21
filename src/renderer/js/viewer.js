@@ -33,6 +33,9 @@ export function closeViewer() {
   el.querySelectorAll('video,audio').forEach((m) => m.pause());
   el.remove();
   el = null;
+  // 移除节点后仍可能收到尺寸变化或原图加载回调。
+  img = null;
+  live = null;
   document.removeEventListener('keydown', onKey, true);
   const from = source;
   source = null;
