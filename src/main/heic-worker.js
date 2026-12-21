@@ -3,9 +3,9 @@ const { parentPort } = require('worker_threads');
 const fs = require('fs');
 const decode = require('heic-decode');
 
-parentPort.on('message', async ({ id, file }) => {
+parentPort.on('message', async ({ id, file, buffer: given }) => {
   try {
-    const buffer = await fs.promises.readFile(file);
+    const buffer = given ? Buffer.from(given) : await fs.promises.readFile(file);
     const { width, height, data } = await decode({ buffer });
     // RGBA → BGRA，nativeImage.createFromBitmap 在 Windows 上要 BGRA
     const out = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);

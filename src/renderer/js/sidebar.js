@@ -23,6 +23,17 @@ export function initSidebar(container, actions) {
     <div class="side-scroll">
       <div class="side-sections"></div>
       <div class="side-group">
+        <div class="side-head">我的设备</div>
+        <div class="nav-item phone-nav" role="button" tabindex="0">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/></svg>
+          <span class="label">手机互联</span><span class="count"></span>
+        </div>
+        <div class="nav-item usb-nav hidden" role="button" tabindex="0">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="2" width="16" height="20" rx="2.5"/><path d="M10 18.5h4"/></svg>
+          <span class="label">iPhone / iPad</span><span class="count"></span>
+        </div>
+      </div>
+      <div class="side-group">
         <div class="side-head"><span>文件夹</span><button class="icon-btn" data-a="newFolder" title="新建文件夹">${icon('plus')}</button></div>
         <div class="side-folders"></div>
       </div>
@@ -266,6 +277,7 @@ function setupFolderDnD() {
 }
 
 async function dropItemsOnFolder(dt, folderId) {
+  if (dt.types.includes('application/x-magpie-phone')) return bus.emit('phone:drop', folderId);
   const ids = droppedLibraryIds(dt);
   const name = state.folderMap.get(folderId)?.folder.name;
   if (ids.length) {

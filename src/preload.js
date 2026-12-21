@@ -8,6 +8,30 @@ const on = (ch) => (fn) => {
 };
 
 contextBridge.exposeInMainWorld('mag', {
+  phone: {
+    state: () => invoke('phone:state'),
+    pair: host => invoke('phone:pair', host),
+    cancel: () => invoke('phone:cancel'),
+    stop: () => invoke('phone:stop'),
+    refresh: () => invoke('phone:refresh'),
+    preview: (id, large) => invoke('phone:preview', id, large),
+    transfer: opts => invoke('phone:transfer', opts),
+    onStatus: on('phone:status'),
+    onIndex: on('phone:index'),
+    onProgress: on('phone:progress'),
+    onError: on('phone:error'),
+  },
+  // iPhone / iPad by cable: same shape as phone, without pairing.
+  usb: {
+    state: () => invoke('usb:state'),
+    refresh: () => invoke('usb:refresh'),
+    preview: (id, large) => invoke('usb:preview', id, large),
+    transfer: opts => invoke('usb:transfer', opts),
+    onStatus: on('usb:status'),
+    onIndex: on('usb:index'),
+    onProgress: on('usb:progress'),
+    onError: on('usb:error'),
+  },
   app: {
     info: () => invoke('app:info'),
     openExternal: (url) => invoke('app:openExternal', url),

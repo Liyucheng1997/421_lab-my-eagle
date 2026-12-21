@@ -38,11 +38,11 @@ function scheduleIdle() {
   }, 60000);
 }
 
-function decodeRaw(file) {
+function decodeRaw(file, buffer) {
   return new Promise((resolve, reject) => {
     const id = ++seq;
     waiting.set(id, { resolve, reject });
-    getWorker().postMessage({ id, file });
+    getWorker().postMessage({ id, file, buffer });
   });
 }
 
@@ -71,8 +71,19 @@ async function decode(file, max = 0) {
   return out;
 }
 
+// Bytes not on disk (a photo still on the iPhone / iPad): decode to a JPEG no longer than max.
+async function decodeBuffer(buffer, max) {
+  const { width, height, data } = await decodeRaw(null, buffer);
+  let img = nativeImage.createFromBitmap(Buffer.from(data), { width, height });
+  if (max && Math.max(width, height) > max) {
+    const s = max / Math.max(width, height);
+    img = img.resize({ width: Math.round(width * s), height: Math.round(height * s), quality: 'good' });
+  }
+  return img.toJPEG(90);
+}
+
 function shutdown() {
   if (worker) worker.terminate();
 }
 
-module.exports = { decode, shutdown };
+module.exports = { decode, decodeBuffer, shutdown };

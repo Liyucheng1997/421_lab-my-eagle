@@ -339,6 +339,7 @@ function ensureFolderPath(parentId, names) {
 }
 
 async function addFile(src, opts = {}) {
+  const destinationRoot = root;
   const { name: base, ext } = splitName(opts.fileName || src);
   const id = genId();
   const name = safeName(opts.name || base);
@@ -348,7 +349,10 @@ async function addFile(src, opts = {}) {
   if (opts.buffer) await fsp.writeFile(dest, opts.buffer);
   else await fsp.copyFile(src, dest);
   let liveExt;
-  if (opts.live) {
+  if (opts.liveBuffer) {
+    liveExt = 'mov';
+    await fsp.writeFile(path.join(dir, `${name}_live.mov`), opts.liveBuffer);
+  } else if (opts.live) {
     liveExt = splitName(opts.live).ext || 'mov';
     await fsp.copyFile(opts.live, path.join(dir, `${name}_live.${liveExt}`));
   }
@@ -377,6 +381,12 @@ async function addFile(src, opts = {}) {
   };
   if (opts.star) it.star = opts.star;
   if (liveExt) it.liveExt = liveExt;
+  if (destinationRoot !== root) throw Error('素材库已切换');
+  if (opts.verify) {
+    const { _thumb, ...data } = it;
+    await writeJson(path.join(dir, 'metadata.json'), data);
+    if (destinationRoot !== root) throw Error('素材库已切换');
+  }
   items.set(id, it);
   markItem(id);
   return it;
@@ -572,6 +582,24 @@ async function splitLive(id) {
 
 async function importBuffer(buffer, fileName, opts = {}) {
   const it = await addFile(fileName, { ...opts, buffer, fileName });
+  emitItems([it]);
+  return it.id;
+}
+
+async function verifySaved(id, expected) {
+  const it = items.get(id);
+  if (!it || it.isDeleted) throw Error('已导入的素材发生变化');
+  const file = filePath(it);
+  const saved = JSON.parse(await fsp.readFile(path.join(itemDir(id), 'metadata.json'), 'utf8'));
+  if (saved.id !== id || saved.isDeleted || saved.name !== it.name ||
+      crypto.createHash('sha256').update(await fsp.readFile(file)).digest('hex') !== expected ||
+      items.get(id) !== it || it.isDeleted) throw Error('电脑上的原图或素材信息校验失败');
+}
+
+// live: the Live Photo's MOV bytes (iPhone / iPad by cable), saved next to the photo like an imported pair.
+async function importVerified(buffer, name, folder, expected, live) {
+  const it = await addFile(name, { buffer, fileName: name, folders: folder ? [folder] : [], verify: true, liveBuffer: live || null });
+  await verifySaved(it.id, expected);
   emitItems([it]);
   return it.id;
 }
@@ -877,6 +905,9 @@ module.exports = {
   snapshot,
   importPaths,
   importBuffer,
+  importVerified,
+  verifySaved,
+  hasFolder: id => !!findFolder(id),
   update,
   setDerived,
   trash,

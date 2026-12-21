@@ -118,6 +118,7 @@ function computeCounts() {
 // ---------- 视图 ----------
 function sectionFilter() {
   const s = state.section;
+  if (s === 'phone' || s === 'usb') return () => false;
   if (s === 'trash') return (it) => it.isDeleted;
   const live = (fn) => (it) => !it.isDeleted && fn(it);
   if (s === 'uncategorized') return live((it) => !it.folders.some((f) => state.folderMap.has(f)));

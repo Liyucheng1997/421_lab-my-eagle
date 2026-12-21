@@ -14,6 +14,7 @@ import { initAI, toggleAI, isAIOpen } from './ai.js';
 import { toast, menu, contextMenu, confirmBox, promptBox, isModalOpen, closePopovers } from './ui.js';
 import { droppedPaths, droppedLibraryIds, draggingOwn } from './dnd.js';
 import { initNav } from './nav.js';
+import { initPhone } from './phone.js';
 
 const app = document.getElementById('app');
 const mag = window.mag;
@@ -248,6 +249,8 @@ function buildUI(settings) {
   if (v.inspector === false) app.classList.add('no-insp');
 
   initSidebar(app, { libraryMenu });
+  initPhone(app);
+  initPhone(app, 'usb');
   content = h('<main class="content"></main>');
   initToolbar(app, content, { importMenu, toggleInspector, toggleAI: () => toggleAI() });
   app.appendChild(content);
@@ -384,7 +387,7 @@ async function importDrop(dt, folderId) {
 // ---------- 快捷键 ----------
 function setupKeys() {
   document.addEventListener('keydown', (e) => {
-    if (!state.meta || isViewerOpen()) return;
+    if (!state.meta || isViewerOpen() || state.section === 'phone' || state.section === 'usb') return;
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key;

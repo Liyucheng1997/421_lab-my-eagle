@@ -1,0 +1,31 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'io.magpie.phone'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.magpie.phone'
+        minSdk 29
+        targetSdk 35
+        versionCode 3
+        versionName '0.2.0'
+    }
+    signingConfigs {
+        debug {
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+    buildTypes {
+        preview {
+            initWith release
+            debuggable false
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies { implementation 'com.google.zxing:core:3.5.3' }

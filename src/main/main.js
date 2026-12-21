@@ -207,6 +207,8 @@ function copyFiles(paths) {
 // ---------- IPC ----------
 function register() {
   library.init({ emit: send, cacheDir: app.getPath('userData') });
+  require('./phone').register({ app, ipcMain, safeStorage: require('electron').safeStorage, library, send });
+  require('./usb').register({ app, ipcMain, library, send });
   updater.register(ipcMain);
   ai.init({ userDir: app.getPath('userData'), send, getSettings: settings.get });
   ai.register(ipcMain);

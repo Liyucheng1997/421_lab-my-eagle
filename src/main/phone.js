@@ -1,0 +1,365 @@
+// Magpie Link v1. The phone initiates TLS and pins the DER certificate from the QR.
+const tls = require('node:tls');
+const os = require('node:os');
+const { randomBytes, X509Certificate, createHash } = require('node:crypto');
+const QRCode = require('qrcode');
+const selfsigned = require('selfsigned');
+
+const secret = () => randomBytes(32).toString('base64url');
+const hash = data => createHash('sha256').update(data).digest('hex');
+const MAX_IMAGE = 128 * 1024 * 1024;
+const formats = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|dng|tiff?)$/i;
+// Hyper-V/WSL/VM switches only exist inside this PC; a phone on Wi-Fi can never reach them.
+const hostOnly = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|vboxnet|Docker|Loopback/i;
+const unlikely = /virtual|vpn|tap|tun|tailscale|zerotier|radmin|hamachi/i;
+function interfaces() {
+  const all = Object.entries(os.networkInterfaces()).flatMap(([name, list]) =>
+    list.filter(i => !i.internal && i.family === 'IPv4' && !i.address.startsWith('169.254.'))
+      .map(i => ({ name, host: i.address })));
+  const usable = all.filter(i => !hostOnly.test(i.name));
+  return (usable.length ? usable : all)
+    .sort((a,b) => Number(unlikely.test(a.name)) - Number(unlikely.test(b.name)));
+}
+
+function write(socket, data) {
+  const json = Buffer.from(JSON.stringify(data));
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(json.length);
+  socket.write(Buffer.concat([size, json]));
+}
+
+// Read exact lengths without quadratic Buffer.concat on large images.
+async function readFrames(socket, receive) {
+  let target = Buffer.alloc(4), offset = 0, stage = 'length', header;
+  for await (const chunk of socket) {
+    socket.seen = Date.now(); // per chunk, so a long image transfer counts as alive
+    let pos = 0;
+    while (pos < chunk.length) {
+      const n = chunk.copy(target, offset, pos, pos + target.length - offset);
+      pos += n;
+      offset += n;
+      if (offset !== target.length) continue;
+      offset = 0;
+      if (stage === 'length') {
+        const size = target.readUInt32BE();
+        if (!size || size > 1024 * 1024) throw Error('消息过长');
+        target = Buffer.allocUnsafe(size);
+        stage = 'json';
+        continue;
+      }
+      if (stage === 'json') {
+        header = JSON.parse(target.toString());
+        if (header.bytes) {
+          if (!Number.isSafeInteger(header.bytes) || header.bytes < 1 || header.bytes > MAX_IMAGE || !socket.paired) throw Error('无效图片');
+          target = Buffer.allocUnsafe(header.bytes);
+          stage = 'payload';
+          continue;
+        }
+      }
+      receive(header, stage === 'payload' ? target : null);
+      stage = 'length';
+      target = Buffer.alloc(4);
+    }
+  }
+}
+
+class Phone {
+  constructor(library, send, storage) {
+    this.library = library;
+    this.send = send;
+    this.storage = storage;
+    this.pending = new Map();
+    this.busy = false;
+    this.seq = 0;
+    this.sockets = new Set();
+    this.photos = new Map();
+  }
+  status() {
+    return { connected: !!this.peer, name: this.name, platform: this.platform, host: this.host,
+      remembered: !!this.key, canTrash: !!this.canTrash, permanent: !!this.permanent, limited: !!this.limited };
+  }
+  notify() { this.send('phone:status', this.status()); }
+  async start(host, saved) {
+    const keys = saved || await selfsigned.generate([{ name: 'commonName', value: 'Magpie' }],
+      { keySize: 2048, algorithm: 'sha256', days: 365 });
+    const server = tls.createServer({ key: keys.private, cert: keys.cert, minVersion: 'TLSv1.2', handshakeTimeout: 8000 },
+      socket => this.accept(socket));
+    server.maxConnections = 8;
+    server.on('connection', socket => {
+      this.sockets.add(socket);
+      socket.on('close', () => this.sockets.delete(socket));
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(saved?.port || 0, host, resolve);
+    });
+    this.server = server;
+    this.host = host;
+    this.credentials = { private: keys.private, cert: keys.cert, host, port: server.address().port };
+    this.pin = new X509Certificate(keys.cert).fingerprint256.replaceAll(':', '').toLowerCase();
+    this.key = saved?.key;
+    this.name = saved?.name;
+    this.notify();
+  }
+  async pair(host) {
+    if (this.peer || this.busy || this.starting) throw Error('手机已连接或正在配对');
+    this.starting = true;
+    this.cancelled = false;
+    try {
+      if (!this.server || this.host !== host) {
+        this.stop();
+        await this.start(host);
+        if (this.cancelled) { this.stop(); throw Error('已取消配对'); }
+      }
+      this.token = secret();
+      this.expires = Date.now() + 120000;
+      const code = { magpie: 1, host, port: this.credentials.port, pin: this.pin, token: this.token };
+      return { qr: await QRCode.toDataURL(JSON.stringify(code), { width: 360, margin: 3 }), expires: this.expires };
+    } finally { this.starting = false; }
+  }
+  disconnect() {
+    clearInterval(this.heartbeat);
+    this.peer?.destroy();
+    this.peer = null;
+    this.photos.clear();
+    this.incoming = null;
+    this.listing = this.again = false;
+    for (const { reject } of this.pending.values()) reject(Error('手机已断开，请核对手机上的操作结果'));
+    this.pending.clear();
+    this.notify();
+  }
+  stop(forget = true) {
+    clearInterval(this.heartbeat);
+    this.server?.close();
+    this.server = null;
+    for (const socket of this.sockets) socket.destroy();
+    this.host = this.name = this.token = this.key = null;
+    if (forget) this.storage?.save(null);
+    this.disconnect();
+  }
+  // `socket` is a TLS socket from a phone, or (trusted) the local USB helper's stdio.
+  accept(socket) {
+    socket.setNoDelay?.(true);
+    socket.setTimeout?.(10000, () => socket.destroy());
+    readFrames(socket, (m, bytes) => {
+      if (!socket.paired) {
+        const fresh = this.token && m.token === this.token && Date.now() < this.expires;
+        if (m.op !== 'hello' || m.v !== 1 || (!socket.trusted && !fresh && (!this.key || m.key !== this.key))) throw Error('配对失败');
+        if (this.peer) {
+          if (fresh) throw Error('设备已连接');
+          // Same paired phone coming back (e.g. Wi-Fi dropped while the screen was off) before the
+          // old socket timed out here: the old one is dead, let the new one take over.
+          this.disconnect();
+        }
+        this.token = null;
+        if (fresh) this.key = secret();
+        this.platform = m.platform === 'ios' ? 'ios' : 'android';
+        this.canTrash = m.trash === true;
+        this.permanent = m.permanent === true;
+        this.name = String(m.name || this.platform).slice(0, 60);
+        if (fresh) this.storage?.save({ ...this.credentials, key: this.key, name: this.name });
+        socket.paired = true;
+        this.peer = socket;
+        socket.setTimeout?.(50000);
+        clearInterval(this.heartbeat);
+        // Our own pings reset Node's idle timeout, so check that the phone is actually answering.
+        this.heartbeat = setInterval(() => {
+          if (this.peer !== socket) return;
+          // A pending request has its own timeout (the phone may be hashing photos before a delete).
+          if (Date.now() - socket.seen > 45000 && !this.pending.size) return socket.destroy();
+          write(socket, { op: 'ping' });
+        }, 15000);
+        write(socket, { op: 'welcome', key: this.key, name: os.hostname() });
+        this.notify();
+        this.refresh();
+        return;
+      }
+      if (socket !== this.peer) return;
+      if (m.op === 'pong') return;
+      if (m.op === 'changed') return this.refresh();
+      if (m.op === 'begin') {
+        this.incoming = new Map();
+        this.limited = m.limited === true;
+        return;
+      }
+      if (m.op === 'page') {
+        for (const item of m.items) {
+          const { id, name, size, album, live } = item;
+          if (!this.incoming || this.incoming.size >= 500000 || typeof id !== 'string' || !id || id.length > 256 ||
+              typeof name !== 'string' || typeof album !== 'string' || !Number.isSafeInteger(size) ||
+              (live !== undefined && !(Number.isSafeInteger(live) && live > 0 && live <= MAX_IMAGE))) throw Error('索引格式错误');
+          // live: byte size of the Live Photo's MOV, which travels with the photo (USB helper only).
+          this.incoming.set(id, live ? { id, name, size, album, live } : { id, name, size, album });
+        }
+        return this.partial();
+      }
+      if (m.op === 'end' && this.incoming) {
+        this.photos = this.incoming;
+        this.incoming = null;
+        this.notify();
+        this.send('phone:index', [...this.photos.values()]);
+        if (this.loading) { this.loading = false; this.send('phone:progress', ''); }
+        this.listing = false;
+        if (this.again) this.refresh();
+        return;
+      }
+      if (m.op === 'error') {
+        this.listing = false;
+        if (this.loading) { this.loading = false; this.send('phone:progress', ''); }
+        this.photos.clear();
+        this.send('phone:index', []);
+        return this.send('phone:error', String(m.error));
+      }
+      const pending = this.pending.get(m.req);
+      if (!pending) return;
+      this.pending.delete(m.req);
+      if (m.error) pending.reject(Error(String(m.error)));
+      else pending.resolve({ ...m, bytes });
+    }).catch(() => socket.destroy()).finally(() => {
+      if (socket === this.peer) {
+        clearInterval(this.heartbeat);
+        this.disconnect();
+      }
+    });
+  }
+  // First listing of a connection: show photos as they arrive (a freshly plugged iPhone can take minutes).
+  // A later refresh keeps the old list on screen until the new one is complete.
+  partial() {
+    if (this.photos.size && this.photos !== this.incoming) return;
+    this.photos = this.incoming;
+    const now = Date.now();
+    if (now - (this.shown || 0) < 500) return;
+    this.shown = now;
+    this.loading = true;
+    this.send('phone:index', [...this.incoming.values()]);
+    this.send('phone:progress', '正在读取相册… 已读到 ' + this.incoming.size + ' 张');
+  }
+  refresh() {
+    if (!this.peer) return;
+    if (this.listing) { this.again = true; return; }
+    this.listing = true;
+    this.again = false;
+    write(this.peer, { op: 'list' });
+  }
+  request(op, body) {
+    return new Promise((resolve, reject) => {
+      if (!this.peer || this.pending.size >= 32) return reject(Error('手机离线或忙碌'));
+      const req = ++this.seq;
+      const timer = setTimeout(() => {
+        this.pending.delete(req);
+        reject(Error('手机响应超时，请核对手机上的操作结果'));
+      }, op === 'trash' ? 180000 : 60000);
+      this.pending.set(req, {
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: err => { clearTimeout(timer); reject(err); },
+      });
+      write(this.peer, { op, req, ...body });
+    });
+  }
+  async preview(id, large) {
+    if (!this.photos.has(id)) throw Error('照片已变动');
+    const { bytes } = await this.request(large ? 'preview' : 'thumb', { id });
+    if (!bytes) throw Error('无法预览');
+    return bytes;
+  }
+  async transfer({ ids, folder, mode }) {
+    if (this.busy || !this.peer) throw Error('手机离线或有任务正在进行');
+    if (!['copy','move','trash'].includes(mode) || !Array.isArray(ids) || !ids.length ||
+        ids.length > 1000 || new Set(ids).size !== ids.length) throw Error('请每次选择 1 至 1000 张照片');
+    if (mode !== 'copy' && !this.canTrash) throw Error('此设备不支持移入回收站');
+    const peer = this.peer, lib = this.library, root = lib.current();
+    const check = () => {
+      if (peer !== this.peer || !root || root !== lib.current()) throw Error('设备或素材库已切换');
+      if (folder && !lib.hasFolder(folder)) throw Error('目标文件夹不存在');
+    };
+    this.busy = true;
+    let copied = 0;
+    try {
+      const records = [];
+      for (const id of ids) {
+        check();
+        const item = this.photos.get(id);
+        if (!item) throw Error('照片已变动，请刷新');
+        const record = { id };
+        if (mode !== 'trash') {
+          if (!formats.test(item.name) || item.size < 1 || item.size > MAX_IMAGE) throw Error('仅支持 128 MiB 以内的常用图片格式');
+          this.send('phone:progress', '正在保存 ' + (copied + 1) + ' / ' + ids.length);
+          const { bytes, sha256 } = await this.request('original', { id });
+          check();
+          if (!bytes || bytes.length !== item.size || hash(bytes) !== sha256) throw Error('原图传输校验失败');
+          let live = null;
+          if (item.live) {
+            const video = await this.request('original', { id, part: 'live' });
+            check();
+            if (!video.bytes || video.bytes.length !== item.live || hash(video.bytes) !== video.sha256) throw Error('实况视频传输校验失败');
+            live = video.bytes;
+          }
+          const local = await lib.importVerified(bytes, item.name, folder, sha256, live);
+          copied++;
+          record.sha256 = sha256;
+          record.local = local;
+        }
+        records.push(record);
+      }
+      if (mode !== 'copy') {
+        for (const r of records) {
+          check();
+          if (mode === 'move') await lib.verifySaved(r.local, r.sha256);
+          delete r.local;
+        }
+        check();
+        this.send('phone:progress', this.trashing || '请在手机上确认移入回收站');
+        const result = await this.request('trash', { items: records });
+        if (result.trashed !== true) throw Error('手机未确认删除');
+        this.refresh();
+      }
+      return copied;
+    } catch (e) {
+      throw Error((copied ? '已保存 ' + copied + ' 张。' : '') + e.message);
+    } finally {
+      this.busy = false;
+      this.send('phone:progress', '');
+    }
+  }
+}
+
+function register({ app, ipcMain, safeStorage, library, send }) {
+  const fs = require('node:fs');
+  const file = require('node:path').join(app.getPath('userData'), 'phone.bin');
+  let revision = 0;
+  const phone = new Phone(library, send, {
+    async save(data) {
+      const current = ++revision;
+      try {
+        fs.rmSync(file, { force: true });
+        if (!data) return;
+        const sealed = await safeStorage.encryptStringAsync(JSON.stringify(data));
+        if (revision === current) fs.writeFileSync(file, sealed);
+      } catch {
+        send('phone:error', '无法更新本机配对记录，请检查设置目录权限');
+      }
+    }
+  });
+  const ready = (async () => {
+    if (!fs.existsSync(file)) return;
+    const saved = JSON.parse((await safeStorage.decryptStringAsync(fs.readFileSync(file))).result);
+    if (interfaces().some(i => i.host === saved.host)) await phone.start(saved.host, saved);
+  })().catch(e => console.warn('手机需要重新配对', e.message));
+  const handlers = {
+    state: () => ({ ...phone.status(), interfaces: interfaces(), items: [...phone.photos.values()] }),
+    pair: host => {
+      if (!interfaces().some(i => i.host === host)) throw Error('请选择可用的局域网地址');
+      return phone.pair(host);
+    },
+    cancel: () => { phone.cancelled = true; phone.token = null; if (!phone.key) phone.stop(); },
+    stop: () => phone.stop(),
+    refresh: () => phone.refresh(),
+    preview: (id, large) => phone.preview(id, large),
+    transfer: opts => phone.transfer(opts),
+  };
+  for (const [action, fn] of Object.entries(handlers)) {
+    ipcMain.handle('phone:' + action, async (_, ...args) => { await ready; return fn(...args); });
+  }
+  app.on('before-quit', () => phone.stop(false));
+}
+module.exports = { Phone, register };
