@@ -27,3 +27,14 @@ jobs:
           function run(a){ObjC.import('AppKit');const b=$.NSPasteboard.generalPasteboard;b.clearContents;const items=a.map(p=>{const i=$.NSPasteboardItem.alloc.init;i.setStringForType($.NSURL.fileURLWithPath(p).absoluteString,'public.file-url');return i});return b.writeObjects($(items))}
           X
           for v in A B C A B C; do echo "== $v"; osascript -l JavaScript $v.js "/tmp/a 1.txt" "/tmp/喜鹊.txt"; osascript -l JavaScript read.js; sleep 1; osascript -l JavaScript read.js; done
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 9
+    env: { SMOKE_TRACE: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run pack
+      - run: node tests/smoke.mjs dist/win-unpacked/Magpie.exe

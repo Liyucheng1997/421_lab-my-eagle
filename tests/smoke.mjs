@@ -26,9 +26,14 @@ fs.writeFileSync(path.join(home, '.local/bin/claude'), '#!/bin/sh\necho "9.9.9 (
 let child, ws, seq = 0;
 // 假的 Claude API：验证 Key、流式回答、追问时带上前文
 const calls = [];
+const t0 = Date.now();
+const trace = (...a) => process.env.SMOKE_TRACE && console.log(`   ${((Date.now() - t0) / 1000).toFixed(2)}s`, ...a);
 const apiServer = http.createServer(async (req, res) => {
+  trace('请求', req.method, req.url, req.headers['content-length'] || '', '重试', req.headers['x-stainless-retry-count']);
+  res.on('close', () => trace('响应关闭', req.url, res.writableEnded));
   let body = '';
   for await (const c of req) body += c;
+  trace('收完', body.length);
   if (req.headers.authorization !== 'Bearer sk-ant-good') {
     res.writeHead(401, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid API key' } }));
@@ -88,6 +93,7 @@ const cdp = (method, params = {}) => new Promise((resolve, reject) => {
 });
 async function js(expression) {
   const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  trace('js', expression.slice(0, 60).replace(/\s+/g, ' '));
   if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
   return r.result.value;
 }
@@ -168,7 +174,7 @@ try {
     const st = await js(`mag.ai.setKey(' sk-ant-good\\n')`);
     assert(st.ok && st.keyTail === 'good', JSON.stringify(st));
     assert(!fs.readFileSync(path.join(tmp, 'data/ai-key.bin')).includes('sk-ant-good'), 'Key 没有加密');
-    const talk = (text, extra = '') => js(`new Promise((resolve) => {
+    const talk = (text, extra = '') => trace('问', text) || js(`new Promise((resolve) => {
       const off = mag.ai.onEvent((e) => { if (e.kind === 'done' || e.kind === 'error') { off(); resolve(e); } });
       mag.ai.ask({ root: 'phone:test', id: 'smoke', text: ${JSON.stringify(text)}, ${extra} });
       ${text === '慢慢说' ? `setTimeout(() => mag.ai.stop('phone:test', 'smoke'), 1500);` : ''}
