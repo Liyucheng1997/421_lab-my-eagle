@@ -1,5 +1,5 @@
 // 右侧检查器：单个素材的预览、色板、名称、注释、网址、标签、文件夹、评分、信息；多选时批量编辑
-import { h, esc, bus, fmtSize, fmtDate, fmtDuration, fmtNum, hex, kindOf, needsDecode } from './util.js';
+import { h, esc, bus, fmtSize, fmtDate, fmtDuration, fmtNum, hex, kindOf, needsDecode, isMac, keyLabel } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, selectedItems, setFilter, folderPath, allTags } from './store.js';
 import { popover, toast } from './ui.js';
@@ -196,11 +196,11 @@ function renderOverview(body) {
     </div>
     <div class="insp-sec"><div class="insp-label">小技巧</div><div class="tips">
       把文件、文件夹或网页图片拖进窗口即可导入<br>
-      <kbd>Ctrl</kbd> <kbd>V</kbd> 粘贴截图 / 文件 / 图片网址<br>
+      <kbd>${keyLabel('Ctrl')}</kbd> <kbd>V</kbd> 粘贴截图 / 文件 / 图片网址<br>
       <kbd>空格</kbd> 预览，<kbd>←</kbd> <kbd>→</kbd> 切换<br>
       <kbd>1</kbd>–<kbd>5</kbd> 评分，<kbd>0</kbd> 清除评分<br>
       <kbd>Delete</kbd> 删除，<kbd>F2</kbd> 重命名<br>
-      <kbd>Ctrl</kbd> + 滚轮 调整缩略图大小<br>
+      ${isMac ? '双指捏合或 ' : ''}<kbd>${keyLabel('Ctrl')}</kbd> + 滚轮 调整缩略图大小<br>
       把素材拖到左侧文件夹 = 加入文件夹<br>
       把素材拖出窗口 = 拖进 PS、Figma、聊天软件
     </div></div>`;

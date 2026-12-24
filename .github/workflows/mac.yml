@@ -1,0 +1,104 @@
+# Mac 安装包：只能在 macOS 上打。
+#   发布 Release 时自动打包、试运行，通过后把 dmg 补传到那个 Release
+#   推送到 mac/** 分支或手动运行时只打包、试运行，dmg 在运行记录的 Artifacts 里
+name: Mac
+on:
+  release:
+    types: [published]
+  push:
+    branches: ['mac/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magpie-mac
+          path: dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  # 从 dmg 里装出来真正跑一遍，Apple 芯片和 Intel 各一次
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: magpie-mac
+          path: dmg
+      - name: 安装
+        run: |
+          hdiutil attach dmg/*.dmg -mountpoint /tmp/magpie-dmg -nobrowse
+          ls -la /tmp/magpie-dmg
+          cp -R /tmp/magpie-dmg/Magpie.app /Applications/
+          hdiutil detach /tmp/magpie-dmg
+          codesign --verify --deep --strict --verbose=2 /Applications/Magpie.app
+          lipo -archs /Applications/Magpie.app/Contents/MacOS/Magpie
+          plutil -p /Applications/Magpie.app/Contents/Info.plist | grep -E 'Version|LocalNetwork'
+      - name: 试运行
+        run: node tests/smoke.mjs /Applications/Magpie.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}
+          path: smoke/
+
+  # 同一套代码的 Windows 版也跑一遍，免得改 Mac 时弄坏它
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run pack
+      - run: node tests/smoke.mjs dist/win-unpacked/Magpie.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: smoke/
+
+  attach:
+    if: github.event_name == 'release'
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: magpie-mac
+          path: dmg
+      - run: gh release upload "$TAG" dmg/*.dmg --clobber
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

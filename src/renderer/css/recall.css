@@ -1,7 +1,7 @@
 /* 照片回顾和抽卡：盖住整个窗口 */
 .recall { position:fixed; inset:0; z-index:1900; display:flex; flex-direction:column; background:var(--bg); animation:fadeIn .2s ease-out; transition:opacity .16s; }
 .recall.out { opacity:0; pointer-events:none; }
-.recall-bar { height:var(--bar-h); flex:none; display:flex; align-items:center; gap:8px; padding:0 calc(var(--caption-w) + 4px) 0 12px; }
+.recall-bar { height:var(--bar-h); flex:none; display:flex; align-items:center; gap:8px; padding:0 calc(var(--caption-w) + 4px) 0 var(--lead-w); }
 .recall-bar .title { flex:1; min-width:0; display:flex; align-items:baseline; gap:10px; }
 .recall-bar .title b { font-size:17px; font-weight:600; letter-spacing:-.02em; white-space:nowrap; }
 .recall-bar .title span { color:var(--text-3); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

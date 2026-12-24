@@ -1,4 +1,4 @@
-import { h, bus, fmtNum, fmtSize } from './util.js';
+import { h, bus, fmtNum, fmtSize, isMac, modKey } from './util.js';
 import { icon } from './icons.js';
 import { state, setSection, folderPath } from './store.js';
 import { confirmBox, modal, toast, isModalOpen } from './ui.js';
@@ -320,7 +320,7 @@ export function initPhone(app, kind = 'phone') {
     node.classList.toggle('chosen', selection.has(item.id));
     node.onclick = e => {
       const last = view.findIndex(p => p.id === anchor);
-      if (!(e.ctrlKey || e.metaKey)) selection.clear();
+      if (!modKey(e)) selection.clear();
       if (e.shiftKey && last >= 0) {
         for (let j = Math.min(i,last); j <= Math.max(i,last); j++) selection.add(view[j].id);
       } else {
@@ -496,7 +496,7 @@ export function initPhone(app, kind = 'phone') {
     draw: () => openDraw(host),
     note: () => {
       const guess = usb || status.platform === 'ios' ? 0 : items.filter(i => !i.time && !i.saved).length;
-      return (guess ? '手机端是旧版，没有传来拍摄时间，日期只能看文件名。更新手机端后会更准。\n' : '') + '回顾和抽卡会把选中的照片缩小后发给 Claude，用你自己的订阅额度。';
+      return (guess ? '手机端是旧版，没有传来拍摄时间，日期只能看文件名。更新手机端后会更准。\n' : '') + '回顾和抽卡会把选中的照片缩小后发给 Claude，用你自己的订阅或 API 额度。';
     },
   };
   const rail = createRail(host);
@@ -582,9 +582,9 @@ export function initPhone(app, kind = 'phone') {
   });
   document.addEventListener('keydown', e => {
     if (!active() || isModalOpen() || isViewerOpen() || isRecallOpen() || /INPUT|SELECT/.test(e.target.tagName)) return;
-    if (e.key === 'Delete') choose('trash');
+    if (e.key === 'Delete' || (isMac && e.key === 'Backspace')) choose('trash');
     if (e.key === 'Escape') { selection.clear(); controls(); }
-    if (e.ctrlKey && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }
+    if (modKey(e) && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }
     if (e.key === ' ' && selection.size) { e.preventDefault(); show(anchor && selection.has(anchor) ? anchor : view.find(i => selection.has(i.id)).id); }
   });
   api.onProgress(p => { progress = p; controls(); });

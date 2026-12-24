@@ -1,5 +1,5 @@
 // 标签管理页、欢迎页、设置对话框
-import { h, esc, bus, fmtNum } from './util.js';
+import { h, esc, bus, fmtNum, isMac } from './util.js';
 import { icon } from './icons.js';
 import { state, setSection, allTags } from './store.js';
 import { contextMenu, confirmBox, promptBox, toast, modal } from './ui.js';
@@ -125,17 +125,21 @@ export function cleanErr(e) {
 }
 
 // ---------- 设置 ----------
-export async function openSettings({ applyTheme }) {
+export async function openSettings({ applyTheme, ai }) {
   const s = await window.mag.settings.get();
   const info = await window.mag.app.info();
   const up = await window.mag.update.status();
   const theme = localStorage.getItem('magpie-theme') || 'system';
   const body = h(`<div class="settings-list">
-    <div class="set-row"><div class="k"><b>外观</b><span>跟随系统会随 Windows 的深浅色自动切换</span></div>
+    <div class="set-row"><div class="k"><b>外观</b><span>跟随系统会随 ${isMac ? 'macOS' : 'Windows'} 的深浅色自动切换</span></div>
       <div class="seg" data-k="theme"><button data-v="system">跟随系统</button><button data-v="light">浅色</button><button data-v="dark">深色</button></div></div>
     <div class="set-row"><div class="k"><b>当前素材库</b><span>${esc(state.meta?.root || '')}</span></div><button class="btn btn-sm" data-a="reveal">打开位置</button></div>
-    <div class="set-row"><div class="k"><b>AI 助手模型</b><span data-k="aiStatus">正在检测 Claude Code…</span></div><select class="input" data-k="aiModel" style="width:170px"></select></div>
-    <div class="set-row"><div class="k"><b>自动更新</b><span>${info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
+    <div class="set-row"><div class="k"><b>AI 助手</b><span data-k="aiStatus">正在检测…</span></div>
+      <div class="seg" data-k="aiSource"><button data-v="code">Claude 订阅</button><button data-v="api">API Key</button></div></div>
+    <div class="set-row hidden" data-k="keyRow"><div class="k"><b>API Key</b><span data-k="keyStatus"></span><a data-a="getKey">获取 API Key</a></div>
+      <form class="key-form"><input class="input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"><button class="btn btn-sm btn-primary">保存</button><button class="btn btn-sm hidden" type="button" data-a="clearKey">清除</button></form></div>
+    <div class="set-row"><div class="k"><b>AI 模型</b></div><select class="input" data-k="aiModel" style="width:170px"></select></div>
+    <div class="set-row"><div class="k"><b>自动更新</b><span>${isMac ? '发现新版本时提醒你下载' : info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
     <div class="set-row"><div class="k"><b>版本</b><span>Magpie ${esc(info.version)}${info.portable ? '（便携版）' : ''}${up.state === 'downloaded' ? ` · 新版本 ${esc(up.version)} 已下载` : ''}</span></div><button class="btn btn-sm" data-a="check">检查更新</button></div>
   </div>`);
   const m = modal({ title: '设置', body, width: 520 });
@@ -150,10 +154,50 @@ export async function openSettings({ applyTheme }) {
   );
   body.querySelector('[data-a=reveal]').onclick = () => window.mag.lib.reveal();
   const modelSel = body.querySelector('[data-k=aiModel]');
-  window.mag.ai.status().then((st) => {
+  const srcSeg = body.querySelector('[data-k=aiSource]');
+  const keyRow = body.querySelector('[data-k=keyRow]');
+  const keyForm = keyRow.querySelector('form');
+  const keyInput = keyForm.querySelector('input');
+  const keyStatus = keyRow.querySelector('[data-k=keyStatus]');
+  const clearBtn = keyRow.querySelector('[data-a=clearKey]');
+  const showAI = (st) => {
+    srcSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.v === st.source));
+    keyRow.classList.toggle('hidden', st.source !== 'api');
+    keyStatus.textContent = st.hasKey ? `已保存（结尾 ${st.keyTail}），加密存在这台电脑上` : '费用按用量计入你的 API 账户';
+    clearBtn.classList.toggle('hidden', !st.hasKey);
     modelSel.innerHTML = st.models.map((m) => `<option value="${esc(m.id)}" ${m.id === st.model ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
-    body.querySelector('[data-k=aiStatus]').textContent = st.ok ? `使用本机 Claude Code ${st.version.replace(/\s*\(Claude Code\)/, '')} 和你自己的订阅额度` : '没有找到可用的 Claude Code，请先安装并在终端里运行 claude 登录';
-  });
+    body.querySelector('[data-k=aiStatus]').textContent = st.source === 'api' ? (st.ok ? '直接连接 Claude API，不需要 Claude Code' : '填写 API Key 后就能用，不需要 Claude Code') : st.ok ? `使用本机 Claude Code ${st.version.replace(/\s*\(Claude Code\)/, '')} 和你自己的订阅额度` : '没有找到可用的 Claude Code，请先安装并在终端里运行 claude 登录，或改用 API Key';
+  };
+  const useSource = async (v) => {
+    srcSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.v === v));
+    await window.mag.settings.set({ aiSource: v });
+    showAI(await window.mag.ai.status());
+    bus.emit('ai:model');
+    if (v === 'api' && !clearBtn.checkVisibility()) keyInput.focus();
+  };
+  srcSeg.querySelectorAll('button').forEach((b) => (b.onclick = () => useSource(b.dataset.v)));
+  keyRow.querySelector('[data-a=getKey]').onclick = () => window.mag.app.openExternal('https://platform.claude.com/settings/keys');
+  const saveKey = async (value) => {
+    const btn = keyForm.querySelector('.btn-primary');
+    btn.disabled = true;
+    if (value) keyStatus.textContent = '正在验证…';
+    try {
+      showAI(await window.mag.ai.setKey(value));
+      keyInput.value = '';
+      toast(value ? 'API Key 可用，已保存' : '已清除 API Key', 'success');
+      bus.emit('ai:model');
+    } catch (e) {
+      keyStatus.textContent = cleanErr(e);
+    }
+    btn.disabled = false;
+  };
+  keyForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (keyInput.value.trim()) saveKey(keyInput.value);
+  };
+  clearBtn.onclick = () => saveKey('');
+  if (ai) useSource(ai);
+  else window.mag.ai.status().then(showAI);
   modelSel.onchange = async () => {
     await window.mag.settings.set({ aiModel: modelSel.value });
     bus.emit('ai:model');

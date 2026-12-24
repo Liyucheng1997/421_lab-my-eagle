@@ -15,8 +15,8 @@
 - **查找**：搜索名称 / 标签 / 注释 / 网址；按主色、类型、标签、评分筛选；7 种排序；未分类、未标签、随机浏览
 - **预览**：图片缩放拖动、视频音频播放、字体样张、PDF、文本；`←` `→` 切换
 - **拖出**：把素材直接拖进 Photoshop、Figma、聊天软件或资源管理器；也能复制文件、复制图片、导出
-- **回收站**：删除先进回收站，彻底删除也只是移到 Windows 回收站
-- **AI 助手**：按 `A` 召唤，结合画面和素材的名称、标签、注释做分析，特别适合油画——全面赏析、技法拆解（含临摹步骤）、构图与色彩、背景故事；可以继续追问，也能一键生成标签和简介写回素材库。用的是你电脑上的 Claude Code 和你自己的订阅额度（默认 Opus 5.5，可在设置里换），需要先安装 Claude Code 并运行一次 `claude` 登录
+- **回收站**：删除先进回收站，彻底删除也只是移到系统回收站（Mac 是废纸篓）
+- **AI 助手**：按 `A` 召唤，结合画面和素材的名称、标签、注释做分析，特别适合油画——全面赏析、技法拆解（含临摹步骤）、构图与色彩、背景故事；可以继续追问，也能一键生成标签和简介写回素材库。默认 Opus 5.5，可在设置里换。两种接法在设置里选：**Claude 订阅**，用电脑上的 Claude Code 和你自己的订阅额度，需要先安装 Claude Code 并运行一次 `claude` 登录；**API Key**，填上 Claude API Key 就能用，不用装别的，按用量计费。Key 会加密存在本机
 - **与 Eagle 通用**：素材库目录格式和 Eagle 的 `.library` 一致，可以直接打开 Eagle 素材库，反过来也一样
 - 深浅色模式、自动更新
 
@@ -38,14 +38,25 @@
 | `Ctrl+I` | 显示 / 隐藏信息面板 |
 | `Ctrl+,` | 设置 |
 
+Mac 上把 `Ctrl` 换成 `⌘`；后退 / 前进是 `⌘[` / `⌘]`，触控板双指捏合调整缩略图大小。
+
 ## 下载
 
 到 [Releases](https://github.com/Liyucheng1997/magpie/releases) 下载：
 
 - `Magpie-Setup-x.y.z.exe`：安装版，**会自动更新**（后台下载，点“立即重启”完成）
 - `Magpie-x.y.z-portable.exe`：便携版，免安装，有新版本时只提示去下载
+- `Magpie-x.y.z-mac.dmg`：Mac 版，Apple 芯片和 Intel 通用，有新版本时只提示去下载
 
 安装包没有代码签名，Windows SmartScreen 拦截时点“更多信息 → 仍要运行”。
+
+### 在 Mac 上安装
+
+1. 打开 dmg，把 Magpie 拖进“应用程序”。
+2. 第一次打开会提示无法验证开发者：点“完成”，再到 系统设置 → 隐私与安全性，拉到底部点“仍要打开”。只需要做一次。
+3. 如果提示“已损坏”，在终端运行 `xattr -cr /Applications/Magpie.app` 后再打开。
+
+Mac 版目前不支持 iPhone / iPad 数据线导入（这部分依赖 Windows 的设备接口），可以先用系统自带的“图像捕捉”导出再拖进来。其他功能和 Windows 版一样，素材库也通用：把整个 `.library` 文件夹复制过去就能打开。
 
 ## 素材库结构
 
@@ -68,6 +79,7 @@ npm start          # 运行
 npm run dev        # 运行并打开开发者工具
 npm run icon       # 重新生成图标
 npm run dist       # 打包安装版 + 便携版到 dist/
+npm run dist:mac   # 打包 Mac 的 dmg（只能在 Mac 上运行）
 ```
 
 发布新版本：改 `package.json` 的 `version`，`npm run dist`，再把四个文件一起上传：
@@ -77,6 +89,8 @@ gh release create v1.0.0 dist/Magpie-Setup-1.0.0.exe dist/Magpie-Setup-1.0.0.exe
 ```
 
 `latest.yml` 和 `.blockmap` 是自动更新用的，少了它们客户端检测不到新版本。
+
+Mac 安装包由 GitHub Actions 打（`.github/workflows/mac.yml`）：Release 发布后自动打包，在 Apple 芯片和 Intel 的 Mac 上各试运行一遍，通过后补传到那个 Release。
 
 ## 许可
 

@@ -1,5 +1,5 @@
 // 入口：搭界面、连主进程、快捷键、拖放导入、右键菜单
-import { h, esc, bus, fmtNum } from './util.js';
+import { h, esc, bus, fmtNum, modKey, keyLabel, FILE_MANAGER, SYSTEM_TRASH } from './util.js';
 import { icon } from './icons.js';
 import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath, folderSubtree } from './store.js';
 import { initSidebar, footer, folderMenu, newFolder } from './sidebar.js';
@@ -90,7 +90,7 @@ async function deleteItems(ids) {
   if (!ids.length) return;
   const items = ids.map((id) => state.items.get(id)).filter(Boolean);
   if (items.every((i) => i.isDeleted)) {
-    const ok = await confirmBox({ title: `彻底删除 ${items.length} 个素材？`, message: '文件会从素材库移到 Windows 回收站，万一删错还能从那里找回。', okText: '彻底删除', danger: true });
+    const ok = await confirmBox({ title: `彻底删除 ${items.length} 个素材？`, message: `文件会从素材库移到${SYSTEM_TRASH}，万一删错还能从那里找回。`, okText: '彻底删除', danger: true });
     if (ok) run(() => mag.items.destroy(ids), `已彻底删除 ${items.length} 个素材`);
     return;
   }
@@ -102,17 +102,18 @@ bus.on('items:trash', deleteItems);
 async function emptyTrash() {
   const ids = [...state.items.values()].filter((i) => i.isDeleted).map((i) => i.id);
   if (!ids.length) return toast('回收站是空的');
-  const ok = await confirmBox({ title: '清空回收站？', message: `${ids.length} 个素材会移到 Windows 回收站。`, okText: '清空', danger: true });
+  const ok = await confirmBox({ title: '清空回收站？', message: `${ids.length} 个素材会移到${SYSTEM_TRASH}。`, okText: '清空', danger: true });
   if (ok) run(() => mag.items.destroy(ids), '回收站已清空');
 }
 bus.on('trash:empty', emptyTrash);
+bus.on('settings:open', (o) => openSettings({ applyTheme, ...o }));
 
 function exportItems(ids) {
   run(() => mag.items.exportTo(ids), (n) => (n ? `已导出 ${n} 个文件` : '已取消'));
 }
 
 function copyFiles(ids) {
-  run(() => mag.items.copyFiles(ids), `已复制 ${ids.length} 个文件，可以粘贴到资源管理器或聊天窗口`);
+  run(() => mag.items.copyFiles(ids), `已复制 ${ids.length} 个文件，可以粘贴到${FILE_MANAGER}或聊天窗口`);
 }
 
 function toggleInspector(on) {
@@ -227,7 +228,7 @@ async function libraryMenu(anchor) {
       '-',
       { label: '打开素材库…（支持 Eagle）', icon: 'folderOpen', action: openLib(() => mag.lib.open()) },
       { label: '新建素材库…', icon: 'plus', action: openLib(() => mag.lib.create({})) },
-      { label: '在资源管理器中显示', icon: 'external', action: () => mag.lib.reveal() },
+      { label: `在${FILE_MANAGER}中显示`, icon: 'external', action: () => mag.lib.reveal() },
       '-',
       { label: '设置…', icon: 'settings', shortcut: 'Ctrl+,', action: () => openSettings({ applyTheme }) },
     ],
@@ -264,7 +265,7 @@ function buildUI(settings) {
   const foot = footer();
   const progress = h('<div class="progress-card hidden"><span class="t"></span><div class="bar"><i style="width:0"></i></div></div>');
   const row = h(`<div class="side-foot-row">
-    <button class="icon-btn" data-a="settings" title="设置（Ctrl + ,）">${icon('settings')}</button>
+    <button class="icon-btn" data-a="settings" title="${keyLabel('设置（Ctrl + ,）')}">${icon('settings')}</button>
     <button class="icon-btn" data-a="theme" title="切换深浅色"></button>
     <span class="spacer"></span>
     <button class="update-chip"></button>
@@ -389,7 +390,7 @@ function setupKeys() {
   document.addEventListener('keydown', (e) => {
     if (!state.meta || isViewerOpen() || state.section === 'phone' || state.section === 'usb') return;
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
-    const ctrl = e.ctrlKey || e.metaKey;
+    const ctrl = modKey(e);
     const k = e.key;
     if (ctrl && k.toLowerCase() === 'f') {
       e.preventDefault();

@@ -8,7 +8,8 @@
 //   1. 网页里的 mouseup，button 3 = 后退、4 = 前进（大多数鼠标）
 //   2. 主进程的 app-command（Windows 的 WM_APPCOMMAND，鼠标驱动 / 宏把侧键映射成“浏览器后退”时走这里）
 //   3. 键盘事件 BrowserBack / BrowserForward / Alt + 方向键（宏模拟按键时走这里）
-import { bus } from './util.js';
+// Mac 上按习惯用 ⌘[ / ⌘]，Option + 方向键留给输入框按词移动；触控板横扫由主进程的 swipe 事件送来。
+import { bus, isMac } from './util.js';
 import { state, setSection } from './store.js';
 import { isViewerOpen, isGuestViewer, openViewer, closeViewer } from './viewer.js';
 import { isRecallOpen, closeRecall } from './recall.js';
@@ -115,7 +116,10 @@ export function initNav() {
     'keydown',
     (e) => {
       let dir = null;
-      if (e.key === 'BrowserBack' || (e.altKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowLeft')) dir = 'back';
+      if (isMac) {
+        if (e.metaKey && !e.shiftKey && e.key === '[') dir = 'back';
+        else if (e.metaKey && !e.shiftKey && e.key === ']') dir = 'forward';
+      } else if (e.key === 'BrowserBack' || (e.altKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowLeft')) dir = 'back';
       else if (e.key === 'BrowserForward' || (e.altKey && !e.ctrlKey && !e.shiftKey && e.key === 'ArrowRight')) dir = 'forward';
       if (!dir) return;
       e.preventDefault();

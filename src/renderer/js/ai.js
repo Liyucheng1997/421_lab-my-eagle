@@ -1,4 +1,4 @@
-// AI 助手面板：结合图片和素材信息，用本机 Claude Code 做分析（尤其是油画赏析），可以追问、写回注释和标签。
+// AI 助手面板：结合图片和素材信息，用本机 Claude Code 或自己的 API Key 做分析（尤其是油画赏析），可以追问、写回注释和标签。
 // 主窗口里它占据右侧检查器的位置；全屏预览里它浮在右边，跟着当前预览的那一张走。
 import { h, esc, bus, fmtSize, kindOf, needsDecode, fullImageUrl } from './util.js';
 import { icon } from './icons.js';
@@ -237,11 +237,7 @@ function renderMsgs(toBottom) {
   if (aiStatus && !aiStatus.ok) {
     foot.classList.add('hidden');
     box.innerHTML = setupCard(aiStatus);
-    box.querySelector('[data-a=recheck]').onclick = async (e) => {
-      e.currentTarget.disabled = true;
-      await checkStatus(true);
-    };
-    box.querySelector('[data-a=link]').onclick = () => window.mag.app.openExternal('https://docs.claude.com/en/docs/claude-code/setup');
+    bindSetup(box, () => checkStatus(true));
     return;
   }
   if (!targetId || !state.items.get(targetId)) {
@@ -282,10 +278,23 @@ function renderMsgs(toBottom) {
 export const errorHtml = (e) => `<div class="ai-error">${icon('alert')}<span>${esc(e)}</span></div>`;
 
 export function setupCard(aiStatus) {
+  if (aiStatus.error === 'no-key') return `<div class="ai-empty ai-setup">${icon('alert')}<b>还没有填写 API Key</b>
+    <span>在设置里填上 Claude API Key 就能用，这台电脑不需要装 Claude Code。费用按用量计入你的 API 账户。</span>
+    <div class="row"><button class="btn btn-primary btn-sm" data-a="key">去填写</button></div></div>`;
   const nf = aiStatus.error === 'not-found';
   return `<div class="ai-empty ai-setup">${icon('alert')}<b>${nf ? '没有找到 Claude Code' : 'Claude Code 无法运行'}</b>
-    <span>AI 助手用的是你电脑上的 Claude Code 和你自己的订阅额度。请先安装 Claude Code，并在终端里运行一次 <code>claude</code> 完成登录，然后点“重新检测”。</span>
-    <div class="row"><button class="btn btn-primary btn-sm" data-a="recheck">重新检测</button><button class="btn btn-sm" data-a="link">安装说明</button></div></div>`;
+    <span>有 Claude 订阅：先安装 Claude Code，在终端里运行一次 <code>claude</code> 完成登录，再点“重新检测”。<br>没有订阅：可以改用 API Key，不用装别的软件。</span>
+    <div class="row"><button class="btn btn-primary btn-sm" data-a="key">用 API Key</button><button class="btn btn-sm" data-a="recheck">重新检测</button><button class="btn btn-sm" data-a="link">安装说明</button></div></div>`;
+}
+
+export function bindSetup(box, recheck) {
+  const on = (a, fn) => box.querySelector(`[data-a=${a}]`)?.addEventListener('click', fn);
+  on('key', () => bus.emit('settings:open', { ai: 'api' }));
+  on('recheck', (e) => {
+    e.currentTarget.disabled = true;
+    recheck();
+  });
+  on('link', () => window.mag.app.openExternal('https://docs.claude.com/en/docs/claude-code/setup'));
 }
 
 function presetOf(key) {

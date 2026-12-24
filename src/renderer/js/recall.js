@@ -1,12 +1,12 @@
 // 照片回顾和抽卡：盖住整个窗口的一层。左边大图，右边 AI 讲的故事；读到哪张照片，左边就换到哪张。
-//   回顾：一天 / 一个月 / 往年今天。从里面挑最多 16～24 张，缩小后连同拍摄时间交给本机的 Claude Code。
+//   回顾：一天 / 一个月 / 往年今天。从里面挑最多 16～24 张，缩小后连同拍摄时间交给 Claude。
 //   抽卡：三张背面朝上的卡，点一张翻开，再讲这一张。
 // 对话存在本机（和 AI 助手同一处），连同用过的照片指纹，下次打开同一天直接接着看、接着聊。
 import { h, esc, bus, fmtNum } from './util.js';
 import { icon } from './icons.js';
 import { toast, confirmBox, isModalOpen } from './ui.js';
 import { md, plain } from './md.js';
-import { setupCard, errorHtml } from './ai.js';
+import { setupCard, bindSetup, errorHtml } from './ai.js';
 import { cleanErr } from './pages.js';
 import { isViewerOpen } from './viewer.js';
 import { pick, deal, printOf, sameDay, dayKey, dayLabel, monthLabel, monthOf, dateOf, clock, ago } from './moments.js';
@@ -273,6 +273,17 @@ async function send(me, text, preset, meta) {
     if (cur === me) render(me);
   }
 }
+
+// 在设置里填了 Key 或换了接法之后，正停在“还不能用”的页面接着往下走
+async function recheck() {
+  const me = cur;
+  const wasOk = aiStatus?.ok;
+  aiStatus = await window.mag.ai.status();
+  if (!me || cur !== me || wasOk) return;
+  if (aiStatus.ok) begin(me);
+  else render(me);
+}
+bus.on('ai:model', () => aiStatus && recheck());
 
 window.mag.ai.onEvent((ev) => {
   if (String(ev.root).startsWith('phone:') && ev.kind === 'done') bus.emit('recall:saved');
@@ -544,14 +555,7 @@ function render(me) {
 
   if (aiStatus && !aiStatus.ok) {
     const card = h(`<div>${setupCard(aiStatus)}</div>`);
-    card.querySelector('[data-a=recheck]').onclick = async (e) => {
-      e.currentTarget.disabled = true;
-      aiStatus = await window.mag.ai.status();
-      if (cur !== me) return;
-      if (aiStatus.ok) begin(me);
-      else render(me);
-    };
-    card.querySelector('[data-a=link]').onclick = () => window.mag.app.openExternal('https://docs.claude.com/en/docs/claude-code/setup');
+    bindSetup(card, recheck);
     box.appendChild(card);
   } else if (me.stream && !me.stream.text) {
     box.appendChild(h('<div class="rc-waitline"></div>'));

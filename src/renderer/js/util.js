@@ -96,6 +96,15 @@ export function decodedUrl(it, max = 0) {
   return p;
 }
 
+// ---------- Windows / Mac 的差别 ----------
+export const isMac = document.documentElement.dataset.os === 'mac';
+export const FILE_MANAGER = isMac ? '访达' : '资源管理器';
+export const SYSTEM_TRASH = isMac ? '废纸篓' : 'Windows 回收站';
+// 主修饰键：Windows 用 Ctrl，Mac 用 ⌘（Mac 上 Ctrl + 点击是右键，不能当多选）
+export const modKey = (e) => (isMac ? e.metaKey : e.ctrlKey || e.metaKey);
+// 快捷键的写法：'Ctrl+O' 在 Mac 上显示成 '⌘O'
+export const keyLabel = (s) => (isMac ? s.replace(/Ctrl\s*\+\s*/g, '⌘').replace(/Ctrl/g, '⌘') : s);
+
 // 能直接放进 <img> 的原图地址
 export const fullImageUrl = (it, max = 0) => (needsDecode(it) ? decodedUrl(it, max) : Promise.resolve(it.fileUrl));
 

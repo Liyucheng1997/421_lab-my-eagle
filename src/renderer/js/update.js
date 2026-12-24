@@ -1,5 +1,5 @@
 // 自动更新：后台下载完成后提示重启；便携版提示去下载页；设置里可手动检查
-import { h, esc, bus } from './util.js';
+import { h, esc, bus, isMac } from './util.js';
 import { toast } from './ui.js';
 
 let status = { state: 'idle' };
@@ -77,7 +77,7 @@ function onStatus(s) {
     prompted = s.version;
     return showNotice({
       title: `发现新版本 ${s.version}`,
-      message: `当前版本 ${s.current}。便携版无法自动替换自身，请下载新版本的便携版或改用安装版（安装版会自动更新）。`,
+      message: isMac ? `当前版本 ${s.current}。请下载新的 dmg，退出 Magpie 后把它拖进“应用程序”，替换旧版本。素材和设置都会保留。` : `当前版本 ${s.current}。便携版无法自动替换自身，请下载新版本的便携版或改用安装版（安装版会自动更新）。`,
       notes: s.notes,
       okText: '前往下载',
       onOk: openDownload,

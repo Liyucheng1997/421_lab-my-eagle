@@ -161,7 +161,7 @@ function onKey(e) {
   } else if ((k === 'a' || k === 'A') && !source && !e.ctrlKey && !e.metaKey && !e.altKey) {
     handled();
     bus.emit('ai:toggle-request');
-  } else if ((k === 'l' || k === 'L') && live && !e.ctrlKey && !e.altKey) {
+  } else if ((k === 'l' || k === 'L') && live && !e.ctrlKey && !e.metaKey && !e.altKey) {
     handled();
     playLive(true);
   }

@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('mag', {
   },
   ai: {
     status: () => invoke('ai:status'),
+    setKey: (key) => invoke('ai:setKey', key),
     history: (root, id) => invoke('ai:history', root, id),
     record: (root, id) => invoke('ai:record', root, id),
     list: (root) => invoke('ai:list', root),
