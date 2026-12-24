@@ -62,8 +62,9 @@ async function copyFiles(paths) {
   const ok = await jxa(`function run(argv) {
     ObjC.import('AppKit');
     const board = $.NSPasteboard.generalPasteboard;
-    board.clearContents;
-    return board.writeObjects($(argv.map((p) => $.NSURL.fileURLWithPath(p))));
+    // 不用 writeObjects：osascript 退出得快，多个文件常常只写进去第一个。整张列表一次写入，系统会自己补上 file-url
+    board.declareTypesOwner($(['NSFilenamesPboardType']), $());
+    return board.setPropertyListForType($(argv), 'NSFilenamesPboardType');
   }`, paths);
   if (String(ok).trim() !== 'true') throw new Error('复制文件失败');
 }
