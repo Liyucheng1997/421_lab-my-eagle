@@ -198,8 +198,9 @@ try {
   });
 
   await step('打开素材库界面', async () => {
-    await js('location.reload()').catch(() => {});
+    await cdp('Page.reload'); // 页面里的 location.reload() 会被主进程的 will-navigate 拦下
     await sleep(4000);
+    assert(!(await js(`!!document.querySelector('.welcome')`)), '还停在欢迎页');
     assert(await js(`document.querySelectorAll('.card, .item, [data-id]').length`) > 0);
     // 左上角三个按钮的位置不能压到界面上的按钮
     if (MAC) assert(await js(`document.querySelector('.lib-switch').getBoundingClientRect().left >= 80`));
@@ -228,6 +229,7 @@ try {
     const { x, y } = await js(`(() => { const r = document.querySelector('[data-id]').getBoundingClientRect(); return { x: r.x + 40, y: r.y + 40 }; })()`);
     for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
     await sleep(1500);
+    assert(await js(`!!document.querySelector('.viewer img.main')`), '预览没有打开');
     if (MAC) assert(await js(`document.querySelector('.viewer [data-a=close]').getBoundingClientRect().left >= 80`));
     await shot('3-viewer');
   });
