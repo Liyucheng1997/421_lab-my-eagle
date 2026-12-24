@@ -1,7 +1,9 @@
 // 自动更新：安装版用 electron-updater 从 GitHub Releases 后台下载，退出时静默安装；
-// 便携版无法自我替换，只检查新版本并提示去下载页。Mac 版没有苹果开发者签名，系统不允许自动替换，也走这条路。
+// 便携版无法自我替换，只检查新版本并提示去下载页。
+// Mac 版没有苹果开发者签名，electron-updater 用不了，走 mac-update.js；它也换不了时，同样提示去下载页。
 const { app, net } = require('electron');
 const settings = require('./settings');
+const mac = require('./mac-update');
 
 const REPO = 'Liyucheng1997/421_lab-my-eagle';
 const FIRST_CHECK_DELAY = 15 * 1000;
@@ -14,6 +16,7 @@ let status = { state: 'idle' };
 let manual = false; // 本次检查是用户手动发起的：要把“已是最新”和错误也告诉界面
 let checking = null;
 let timer = null;
+let reopen = false; // Mac：退出时换上新版后要不要重新打开
 
 const isMac = process.platform === 'darwin';
 const isPortable = () => !!process.env.PORTABLE_EXECUTABLE_DIR;
@@ -56,13 +59,18 @@ function newer(a, b) {
 async function checkRelease() {
   setStatus({ state: 'checking' });
   try {
-    const res = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
+    const res = await net.fetch(isMac && process.env.MAGPIE_UPDATE_URL ? `${process.env.MAGPIE_UPDATE_URL}/latest.json` : `https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
     if (!res.ok) throw new Error(`GitHub 返回 ${res.status}`);
     const rel = await res.json();
     const version = String(rel.tag_name || '').replace(/^v/, '');
     // Mac 安装包比 Windows 的晚几分钟传上去，还没有就先不提示
-    const ready = !isMac || (rel.assets || []).some((a) => /\.dmg$/i.test(a.name));
-    if (version && ready && newer(version, app.getVersion())) setStatus({ state: 'available', version, url: rel.html_url, notes: String(rel.body || '').trim() });
+    const dmg = (rel.assets || []).find((a) => /\.dmg$/i.test(a.name));
+    const found = version && (!isMac || dmg) && newer(version, app.getVersion());
+    if (found && isMac && dmg.digest && mac.supported()) {
+      setStatus({ state: 'downloading', version, percent: 0 });
+      await mac.prepare(dmg, version, (percent) => setStatus({ ...status, percent }));
+      setStatus({ state: 'downloaded', version, notes: String(rel.body || '').trim() });
+    } else if (found) setStatus({ state: 'available', version, url: rel.html_url, notes: String(rel.body || '').trim() });
     else setStatus({ state: 'none' });
   } catch (err) {
     setStatus({ state: 'error', message: err.message });
@@ -96,6 +104,11 @@ async function check(isManual = false) {
 
 function install() {
   if (status.state !== 'downloaded') return false;
+  if (isMac) {
+    reopen = true;
+    app.quit(); // 正常退出（会先存好素材库），换新版在 will-quit 里
+    return true;
+  }
   beforeInstall();
   // 静默安装（沿用原安装位置），装完自动重新打开
   setImmediate(() => getUpdater().quitAndInstall(true, true));
@@ -105,6 +118,7 @@ function install() {
 function init(opts) {
   send = opts.send;
   beforeInstall = opts.beforeInstall;
+  if (isMac) app.on('will-quit', () => mac.swapOnQuit(reopen));
   if (!app.isPackaged || timer) return;
   const auto = () => settings.get().autoUpdate && check(false);
   setTimeout(auto, FIRST_CHECK_DELAY);

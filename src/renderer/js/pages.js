@@ -139,7 +139,7 @@ export async function openSettings({ applyTheme, ai }) {
     <div class="set-row hidden" data-k="keyRow"><div class="k"><b>API Key</b><span data-k="keyStatus"></span><a data-a="getKey">获取 API Key</a></div>
       <form class="key-form"><input class="input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"><button class="btn btn-sm btn-primary">保存</button><button class="btn btn-sm hidden" type="button" data-a="clearKey">清除</button></form></div>
     <div class="set-row"><div class="k"><b>AI 模型</b></div><select class="input" data-k="aiModel" style="width:170px"></select></div>
-    <div class="set-row"><div class="k"><b>自动更新</b><span>${isMac ? '发现新版本时提醒你下载' : info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
+    <div class="set-row"><div class="k"><b>自动更新</b><span>${info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
     <div class="set-row"><div class="k"><b>版本</b><span>Magpie ${esc(info.version)}${info.portable ? '（便携版）' : ''}${up.state === 'downloaded' ? ` · 新版本 ${esc(up.version)} 已下载` : ''}</span></div><button class="btn btn-sm" data-a="check">检查更新</button></div>
   </div>`);
   const m = modal({ title: '设置', body, width: 520 });

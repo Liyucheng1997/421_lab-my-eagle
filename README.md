@@ -46,7 +46,7 @@ Mac 上把 `Ctrl` 换成 `⌘`；后退 / 前进是 `⌘[` / `⌘]`，触控板�
 
 - `Magpie-Setup-x.y.z.exe`：安装版，**会自动更新**（后台下载，点“立即重启”完成）
 - `Magpie-x.y.z-portable.exe`：便携版，免安装，有新版本时只提示去下载
-- `Magpie-x.y.z-mac.dmg`：Mac 版，Apple 芯片和 Intel 通用，有新版本时只提示去下载
+- `Magpie-x.y.z-mac.dmg`：Mac 版，Apple 芯片和 Intel 通用，1.7.0 起**会自动更新**（后台下载，点“立即重启”完成）
 
 安装包没有代码签名，Windows SmartScreen 拦截时点“更多信息 → 仍要运行”。
 
@@ -56,7 +56,7 @@ Mac 上把 `Ctrl` 换成 `⌘`；后退 / 前进是 `⌘[` / `⌘]`，触控板�
 2. 第一次打开会提示无法验证开发者：点“完成”，再到 系统设置 → 隐私与安全性，拉到底部点“仍要打开”。只需要做一次。
 3. 如果提示“已损坏”，在终端运行 `xattr -cr /Applications/Magpie.app` 后再打开。
 
-Mac 版目前不支持 iPhone / iPad 数据线导入（这部分依赖 Windows 的设备接口），可以先用系统自带的“图像捕捉”导出再拖进来。其他功能和 Windows 版一样，素材库也通用：把整个 `.library` 文件夹复制过去就能打开。
+Mac 版用数据线连 iPhone / iPad 时只能浏览和复制，暂时不能移动、删除设备上的照片。更新后第一次打开，系统可能会问能不能使用钥匙串里的“Magpie Safe Storage”（用来解开保存的 API Key），输入开机密码并点“始终允许”。其他功能和 Windows 版一样，素材库也通用：把整个 `.library` 文件夹复制过去就能打开。
 
 ## 素材库结构
 
