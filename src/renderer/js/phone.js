@@ -22,11 +22,11 @@ export function initPhone(app, kind = 'phone') {
   const nav = app.querySelector(usb ? '.usb-nav' : '.phone-nav');
   const welcome = usb ? `<div class="ph-box">
         <h2>用数据线连接 iPhone / iPad</h2>
-        <p>插上数据线，解锁设备，在弹窗里点「信任」。<br>电脑需要先从 Microsoft Store 安装 Apple Devices（或 iTunes）。</p>
+        <p>插上数据线，解锁设备，在弹窗里点「信任」。${isMac ? '' : '<br>电脑需要先从 Microsoft Store 安装 Apple Devices（或 iTunes）。'}</p>
         <p class="ph-hint">正在等待设备…</p>
       </div>` : `<div class="ph-box">
         <h2>无线连接手机</h2>
-        <p>手机和电脑接入同一局域网，打开安卓端 Magpie 扫码。</p>
+        <p>手机和电脑接入同一局域网，打开安卓端 Magpie 扫码。<br>iPhone / iPad 不用扫码：插上数据线，解锁并点「信任」，左边会自动出现。</p>
         <div class="ph-code"></div>
         <select aria-label="电脑网络接口"></select>
         <p class="ph-hint"></p>
@@ -180,11 +180,11 @@ export function initPhone(app, kind = 'phone') {
   }
   function controls() {
     el('.ph-foot span').textContent = progress || fmtNum(view.length) + ' 张照片 · 已选 ' + fmtNum(selection.size) + ' 张' +
-      (status.connected && !status.canTrash ? ' · 手机端版本过旧，不能移动和删除，请更新手机端' : '');
+      (status.connected && !status.canTrash && !usb ? ' · 手机端版本过旧，不能移动和删除，请更新手机端' : '');
     for (const op of ['copy', 'move', 'trash']) {
       const node = action(op);
       node.disabled = busy || !selection.size || (op !== 'copy' && !status.canTrash);
-      node.title = op === 'copy' ? '' : !status.canTrash ? '手机端版本过旧，不支持删除。请安装新版 Magpie 手机互联' :
+      node.title = op === 'copy' ? '' : !status.canTrash ? usb ? 'Mac 版暂时只能复制，不能移动和删除设备上的照片' : '手机端版本过旧，不支持删除。请安装新版 Magpie 手机互联' :
         !selection.size ? '先选择照片' : status.permanent ? '删除后无法恢复' : '';
     }
     action('trash').textContent = usb ? '从设备删除' : status.permanent ? '从手机永久删除' : '从手机删除';
@@ -439,7 +439,7 @@ export function initPhone(app, kind = 'phone') {
     const gone = status.permanent ? '永久删除（这台手机没有系统回收站，无法恢复）' : '移入系统回收站';
     // By cable there is no prompt on the device: this dialog is the only confirmation.
     const device = '设备上的照片会被删除，实况照片连同它的视频一起删除，请当作无法恢复。';
-    body.querySelector('p').textContent = usb ? (mode === 'trash' ? '确认后将从设备上删除所选照片。' + device + '电脑已保存的副本不受影响。' :
+    body.querySelector('p').textContent = usb && !status.canTrash ? '复制会保留设备上的原图，实况照片连同视频一起保存。Mac 版暂时不能移动和删除设备上的照片。' : usb ? (mode === 'trash' ? '确认后将从设备上删除所选照片。' + device + '电脑已保存的副本不受影响。' :
       '复制会保留设备上的原图。移动会在全部原图（含实况视频）保存并校验后，从设备上删除。' + device) :
       mode === 'trash' ? '手机确认后将所选照片' + gone + '。电脑已保存的副本不受影响。' :
       '复制会保留手机原图。移动会在全部原图保存并校验后，请你在手机上确认' + gone + '。' +

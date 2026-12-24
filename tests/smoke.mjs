@@ -23,6 +23,15 @@ const home = path.join(tmp, 'home');
 fs.mkdirSync(path.join(home, '.local/bin'), { recursive: true });
 fs.writeFileSync(path.join(home, '.local/bin/claude'), '#!/bin/sh\necho "9.9.9 (Claude Code)"\n', { mode: 0o755 });
 
+// 假装接了一台 iPhone：小程序把这个文件夹当成设备（一张实况照片）
+const device = path.join(tmp, 'device', '202602__');
+fs.mkdirSync(device, { recursive: true });
+if (MAC) {
+  execFileSync('/usr/bin/sips', ['-s', 'format', 'heic', path.resolve('build/icon.png'), '--out', path.join(device, 'IMG_0001.HEIC')], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(device, 'IMG_0001.MOV'), 'motion');
+  fs.copyFileSync(path.resolve('build/icon.png'), path.join(device, 'IMG_0002.PNG'));
+}
+
 let child, ws, seq = 0;
 // 假的 Claude API：验证 Key、流式回答、追问时带上前文
 const calls = [];
@@ -61,7 +70,7 @@ const errors = [];
 
 async function launch() {
   child = spawn(MAC ? path.join(appPath, 'Contents/MacOS/Magpie') : appPath, ['--remote-debugging-port=9333'], {
-    env: { ...process.env, MAGPIE_USER_DATA: path.join(tmp, 'data'), ...(MAC ? { USERPROFILE: home } : {}), MAGPIE_API_URL: `http://127.0.0.1:${apiServer.address().port}` }, stdio: 'inherit',
+    env: { ...process.env, MAGPIE_USER_DATA: path.join(tmp, 'data'), ...(MAC ? { USERPROFILE: home, MAGPIE_USB_FOLDER: path.dirname(device) } : {}), MAGPIE_API_URL: `http://127.0.0.1:${apiServer.address().port}` }, stdio: 'inherit',
   });
   let page;
   for (let i = 0; i < 60 && !page; i++) {
@@ -197,6 +206,24 @@ try {
     await js('mag.phone.cancel()');
   });
 
+  await step('数据线小程序：列出照片、缩略图、原图、连同实况视频一起导入', async () => {
+    let st;
+    for (let i = 0; i < 20 && !st?.items?.length; i++) {
+      await sleep(300);
+      st = await js('mag.usb.state()');
+    }
+    assert(st.connected && st.items.length === 2, JSON.stringify(st));
+    const live = st.items.find((i) => i.name === 'IMG_0001.HEIC');
+    assert.equal(live.live, 6);
+    assert.equal(live.album, '2026 年 2 月');
+    for (const it of st.items) assert.equal(await js(`mag.usb.preview(${JSON.stringify(it.id)}, false).then((b) => b[0] === 0xff && b[1] === 0xd8)`), true);
+    assert(await js(`mag.usb.original(${JSON.stringify(live.id)}).then((b) => b.length > 100)`));
+    assert.equal(await js(`mag.usb.transfer({ ids: ${JSON.stringify(st.items.map((i) => i.id))}, folder: '', mode: 'copy' })`), 2);
+    const saved = (await js('mag.lib.snapshot()')).items.find((i) => i.name === 'IMG_0001');
+    assert.equal(saved.liveExt, 'mov');
+    await assert.rejects(js(`mag.usb.transfer({ ids: [${JSON.stringify(live.id)}], mode: 'trash' })`), /不支持/);
+    assert(fs.existsSync(path.join(device, 'IMG_0001.HEIC')));
+  }, MAC);
   await step('打开素材库界面', async () => {
     await cdp('Page.reload'); // 页面里的 location.reload() 会被主进程的 will-navigate 拦下
     await sleep(4000);

@@ -58,6 +58,9 @@ jobs:
           hdiutil detach /tmp/magpie-dmg
           codesign --verify --deep --strict --verbose=2 /Applications/Magpie.app
           lipo -archs /Applications/Magpie.app/Contents/MacOS/Magpie
+          lipo -archs /Applications/Magpie.app/Contents/Resources/usb/MagpieUsb
+          # 没插设备时应该安静地等着，关掉输入就退出
+          (sleep 3) | MAGPIE_USB_TRACE=1 /Applications/Magpie.app/Contents/Resources/usb/MagpieUsb | wc -c
           plutil -p /Applications/Magpie.app/Contents/Info.plist | grep -E 'Version|LocalNetwork'
       - name: 试运行
         run: node tests/smoke.mjs /Applications/Magpie.app

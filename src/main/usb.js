@@ -1,4 +1,5 @@
-// iPhone / iPad by cable. usb/bin/MagpieUsb.exe reads the device through Windows Portable Devices and
+// iPhone / iPad by cable. A small helper reads the device: usb/MagpieUsb.cs through Windows Portable Devices,
+// usb/MagpieUsb.swift through ImageCaptureCore on a Mac. Both live in usb/bin (packaged: resources/usb) and
 // speaks Magpie Link v1 on stdio, so the same Phone logic (index, previews, verified copy / move / delete)
 // serves it. The helper waits for an Apple device and exits when it is unplugged; we start it again.
 const path = require('node:path');
@@ -41,14 +42,15 @@ class UsbPhone extends Phone {
 }
 
 function register({ app, ipcMain, library, send }) {
-  const exe = app.isPackaged ? path.join(process.resourcesPath, 'usb', 'MagpieUsb.exe')
-    : path.join(__dirname, '..', '..', 'usb', 'bin', 'MagpieUsb.exe');
+  const helper = process.platform === 'win32' ? 'MagpieUsb.exe' : 'MagpieUsb';
+  const exe = app.isPackaged ? path.join(process.resourcesPath, 'usb', helper)
+    : path.join(__dirname, '..', '..', 'usb', 'bin', helper);
   const phone = new UsbPhone(library, (ev, data) => send(ev.replace(/^phone:/, 'usb:'), data), require('./heic'));
   const cache = path.join(app.getPath('userData'), 'usb-cache'); // what each device's photos are, to reconnect fast
   let child = null, timer = null, quitting = false;
   function run() {
     const started = Date.now();
-    // Test hook: MAGPIE_USB_FAKE=<script> runs a stand-in device helper (Node) instead of MagpieUsb.exe.
+    // Test hook: MAGPIE_USB_FAKE=<script> runs a stand-in device helper (Node) instead of the real one.
     child = process.env.MAGPIE_USB_FAKE
       ? spawn(process.execPath, [process.env.MAGPIE_USB_FAKE], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
       : spawn(exe, [cache], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
@@ -67,7 +69,7 @@ function register({ app, ipcMain, library, send }) {
     current.on('exit', again);
     current.on('error', again);
   }
-  if (process.env.MAGPIE_USB_FAKE || (process.platform === 'win32' && fs.existsSync(exe))) run();
+  if (process.env.MAGPIE_USB_FAKE || (['win32', 'darwin'].includes(process.platform) && fs.existsSync(exe))) run();
   const handlers = {
     state: () => ({ ...phone.status(), items: [...phone.photos.values()] }),
     refresh: () => phone.refresh(),

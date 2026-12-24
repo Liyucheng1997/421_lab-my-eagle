@@ -1,0 +1,17 @@
+name: diag
+on:
+  push:
+    branches: ['mac/build']
+    paths: ['usb/MagpieUsb.swift', '.github/workflows/diag.yml']
+jobs:
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/build-usb.sh 2>&1 | grep -E "error|warning|x86_64" | head -60
+      - if: always()
+        run: |
+          H=$(xcrun --show-sdk-path)/System/Library/Frameworks/ImageCaptureCore.framework/Headers
+          grep -n -i "authoriz\|usagedesc" -r $H | cut -c1-220 | head -30
+          grep -n -B14 "mediaPresentation;\|accessRestrictedAppleDevice\|requestReadDataAtOffset\|requestThumbnailDataWithOptions\|contentCatalogPercentCompleted\|creationDate;\|mediaFiles;" $H/ICCameraDevice.h $H/ICCameraFile.h $H/ICCameraItem.h | cut -d/ -f12- | cut -c1-230
