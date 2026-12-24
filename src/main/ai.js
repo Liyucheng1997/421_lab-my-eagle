@@ -18,8 +18,8 @@ const api = require('./ai-api');
 const IDLE_MS = 10 * 60 * 1000;
 const MAX_LIVE = 3;
 const MODELS = [
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+  { id: 'claude-opus-5-6', name: 'Claude Opus 5.6' },
+  { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6' },
   { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
 ];
 
@@ -140,7 +140,12 @@ async function codeStatus() {
   return { ok: !!version, error: version ? null : 'not-runnable', path: claudePath, version };
 }
 
-const model = () => getSettings().aiModel || MODELS[0].id;
+// 以前选过的旧版本（如 claude-opus-5-5）自动换成同系列的新版
+function model() {
+  const saved = getSettings().aiModel || '';
+  const family = saved.split('-')[1];
+  return (MODELS.find((m) => m.id === saved) || MODELS.find((m) => m.id.split('-')[1] === family) || MODELS[0]).id;
+}
 
 // ---------- 对话记录 ----------
 const isMemory = (root) => String(root).startsWith('phone:');
