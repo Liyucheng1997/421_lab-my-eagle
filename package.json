@@ -18,6 +18,7 @@
     "icon": "electron scripts/make-icon.js",
     "build:usb": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-usb.ps1",
     "dist": "npm run build:usb && electron-builder --win --x64",
+    "dist:mac": "electron-builder --mac --universal --publish never",
     "pack": "npm run build:usb && electron-builder --win --x64 --dir",
     "release": "node scripts/release.mjs"
   },
@@ -45,12 +46,6 @@
       "package.json",
       "LICENSE"
     ],
-    "extraResources": [
-      {
-        "from": "usb/bin/MagpieUsb.exe",
-        "to": "usb/MagpieUsb.exe"
-      }
-    ],
     "npmRebuild": false,
     "publish": [
       {
@@ -63,7 +58,36 @@
       "zh-CN",
       "en-US"
     ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.graphics-design",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "用来和同一局域网里的手机端 Magpie 连接，浏览和导入手机照片。"
+      }
+    },
+    "dmg": {
+      "title": "Magpie ${version}",
+      "artifactName": "Magpie-${version}-mac.dmg",
+      "writeUpdateInfo": false
+    },
     "win": {
+      "extraResources": [
+        {
+          "from": "usb/bin/MagpieUsb.exe",
+          "to": "usb/MagpieUsb.exe"
+        }
+      ],
       "target": [
         {
           "target": "nsis",

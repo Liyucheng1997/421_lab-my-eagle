@@ -1,5 +1,5 @@
 // 通用弹层：提示、对话框、菜单、浮层
-import { h, esc } from './util.js';
+import { h, esc, keyLabel } from './util.js';
 import { icon } from './icons.js';
 
 // ---------- toast ----------
@@ -187,7 +187,7 @@ export function menu(items, opts = {}) {
     const row = h(`<div class="menu-item ${it.danger ? 'danger' : ''} ${it.disabled ? 'disabled' : ''} ${it.checked ? 'checked' : ''}">
       <span class="menu-icon">${it.checked ? icon('check') : it.swatch ? `<i style="width:12px;height:12px;border-radius:50%;background:${it.swatch};box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)"></i>` : it.icon ? icon(it.icon) : ''}</span>
       <span class="menu-label">${esc(it.label)}</span>
-      ${it.shortcut ? `<span class="menu-shortcut">${esc(it.shortcut)}</span>` : ''}
+      ${it.shortcut ? `<span class="menu-shortcut">${esc(keyLabel(it.shortcut))}</span>` : ''}
       ${it.children ? icon('chevronRight', 'menu-arrow') : ''}
     </div>`);
     row.addEventListener('mouseenter', () => {

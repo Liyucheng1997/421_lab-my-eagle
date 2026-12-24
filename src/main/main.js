@@ -7,7 +7,9 @@ const library = require('./library');
 const updater = require('./update-service');
 const ai = require('./ai');
 const heic = require('./heic');
+const mac = require('./mac');
 
+const isMac = process.platform === 'darwin';
 const isDev = process.argv.includes('--dev');
 // 测试用：MAGPIE_USER_DATA 指定一个独立的配置目录，不碰正在用的那份
 if (process.env.MAGPIE_USER_DATA) app.setPath('userData', process.env.MAGPIE_USER_DATA);
@@ -56,7 +58,8 @@ function createWindow() {
     backgroundColor: overlay.color,
     icon: path.join(__dirname, '../../build/icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: overlay,
+    // Mac 用系统自己的三个圆按钮，放到 64px 高的顶栏中间
+    ...(isMac ? { trafficLightPosition: { x: 20, y: 25 } } : { titleBarOverlay: overlay }),
     webPreferences: {
       preload: path.join(__dirname, '../preload.js'),
       contextIsolation: true,
@@ -85,8 +88,13 @@ function createWindow() {
     else if (cmd === 'browser-forward') send('app:nav', 'forward');
   });
 
+  win.on('swipe', (_e, dir) => { // Mac 触控板横扫
+    if (dir === 'left') send('app:nav', 'back');
+    else if (dir === 'right') send('app:nav', 'forward');
+  });
+
   const saveBounds = () => {
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed() || win.isFullScreen()) return;
     const maximized = win.isMaximized();
     if (maximized || win.isMinimized()) return settings.set({ window: { maximized } });
     settings.set({ window: { ...win.getBounds(), maximized: false } });
@@ -108,7 +116,7 @@ function createWindow() {
 }
 
 function applyOverlay() {
-  if (!win || win.isDestroyed()) return;
+  if (isMac || !win || win.isDestroyed()) return;
   try {
     win.setTitleBarOverlay(nativeTheme.shouldUseDarkColors ? OVERLAY.dark : OVERLAY.light);
   } catch {}
@@ -190,6 +198,7 @@ async function importClipboard(folderId) {
 }
 
 function readClipboardFiles() {
+  if (isMac) return mac.readClipboardFiles();
   if (process.platform !== 'win32') return Promise.resolve([]);
   return new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }'], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
@@ -200,6 +209,7 @@ function readClipboardFiles() {
 }
 
 function copyFiles(paths) {
+  if (isMac) return mac.copyFiles(paths);
   return new Promise((resolve, reject) => {
     const list = paths.map((p) => `'${p.replace(/'/g, "''")}'`).join(',');
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Set-Clipboard -LiteralPath ${list}`], { windowsHide: true, timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
@@ -228,7 +238,7 @@ function register() {
   ipcMain.handle('app:openExternal', (_e, url) => /^https?:/i.test(url) && shell.openExternal(url));
   ipcMain.on('app:overlay', (_e, dark) => {
     try {
-      win && win.setTitleBarOverlay(dark ? OVERLAY.dark : OVERLAY.light);
+      !isMac && win && win.setTitleBarOverlay(dark ? OVERLAY.dark : OVERLAY.light);
     } catch {}
   });
 
@@ -247,7 +257,8 @@ function register() {
   ipcMain.handle('lib:recent', () => recentList());
   ipcMain.handle('lib:open', async (_e, dir) => {
     if (!dir) {
-      const r = await dialog.showOpenDialog(win, { title: '打开素材库', properties: ['openDirectory'], buttonLabel: '打开素材库' });
+      // 装了 Eagle 的 Mac 会把 .library 当成一个文件，treatPackageAsDirectory 让它仍能当文件夹选中
+      const r = await dialog.showOpenDialog(win, { title: '打开素材库', properties: ['openDirectory', 'treatPackageAsDirectory'], buttonLabel: '打开素材库' });
       if (r.canceled || !r.filePaths[0]) return null;
       dir = r.filePaths[0];
     }
@@ -265,7 +276,12 @@ function register() {
     if (!library.isLibrary(dir)) await library.create(dir);
     return openLibrary(dir);
   });
-  ipcMain.handle('lib:reveal', () => library.current() && shell.openPath(library.current()));
+  ipcMain.handle('lib:reveal', () => {
+    const dir = library.current();
+    if (!dir) return;
+    if (isMac) shell.showItemInFolder(dir); // 直接打开会被 Eagle 接管
+    else return shell.openPath(dir);
+  });
   ipcMain.handle('lib:snapshot', () => library.snapshot());
 
   // 导入
@@ -339,7 +355,7 @@ function register() {
 }
 
 app.whenReady().then(() => {
-  Menu.setApplicationMenu(null);
+  Menu.setApplicationMenu(isMac ? mac.menu() : null);
   register();
   createWindow();
   updater.init({

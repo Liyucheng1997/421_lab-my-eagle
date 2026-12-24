@@ -56,8 +56,17 @@ let claudePath = null; // 找到的 claude 可执行文件
 const sessions = new Map(); // key → 会话
 
 // ---------- 找 claude ----------
+const isWin = process.platform === 'win32';
+
 function candidates() {
   const home = process.env.USERPROFILE || process.env.HOME || '';
+  if (!isWin) return [
+    getSettings().aiClaudePath,
+    path.join(home, '.local', 'bin', 'claude'),
+    path.join(home, '.claude', 'local', 'claude'),
+    '/opt/homebrew/bin/claude',
+    '/usr/local/bin/claude',
+  ].filter(Boolean);
   const appData = process.env.APPDATA || '';
   return [
     getSettings().aiClaudePath,
@@ -69,12 +78,16 @@ function candidates() {
 
 function whereClaude() {
   return new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve([]);
+    // 从访达打开的应用拿不到终端里的 PATH（nvm 等装的位置），问一下登录 shell
+    if (!isWin) {
+      return execFile(process.env.SHELL || '/bin/zsh', ['-lic', 'command -v claude'], { timeout: 8000 }, (_err, out) => resolve(String(out || '').split('\n').map((s) => s.trim()).filter((s) => s.startsWith('/'))));
+    }
     execFile('where.exe', ['claude'], { windowsHide: true }, (err, out) => resolve(err ? [] : String(out).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
   });
 }
 
 async function findClaude() {
+  if (!isWin) return [...candidates(), ...(candidates().some((p) => fs.existsSync(p)) ? [] : await whereClaude())].find((p) => fs.existsSync(p)) || null;
   const list = [...candidates(), ...(await whereClaude())];
   // 优先 .exe（不用经过 cmd，参数不用转义）
   list.sort((a, b) => (/\.exe$/i.test(b) ? 1 : 0) - (/\.exe$/i.test(a) ? 1 : 0));
@@ -85,6 +98,8 @@ async function findClaude() {
 function runClaude(args, opts = {}) {
   const isCmd = /\.cmd$/i.test(claudePath);
   const env = { ...process.env };
+  // npm 装的 claude 是个脚本，要能找到 node：通常和它在同一个目录，或在 Homebrew 目录里
+  if (!isWin) env.PATH = [path.dirname(claudePath), '/opt/homebrew/bin', '/usr/local/bin', env.PATH || '/usr/bin:/bin'].join(':');
   delete env.CLAUDECODE;
   delete env.ELECTRON_RUN_AS_NODE;
   const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;

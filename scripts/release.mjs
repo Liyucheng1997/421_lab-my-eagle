@@ -3,6 +3,7 @@
 //   npm run release -- minor                先升版本号（patch | minor | major | 1.2.3），再发布
 //   npm run release -- minor --notes x.md   用写好的发布说明（默认用上个版本以来的提交标题）
 // 打包好后先静默更新本机已安装的版本，再推送、上传。安卓手机端 APK 能打包就一起上传。
+// Mac 安装包只能在 Mac 上打：Release 发布后由 GitHub Actions（.github/workflows/mac.yml）打好再补传上去，约十来分钟。
 // 需要已登录的 gh（gh auth login）；安装包较大，用 gh 上传比 electron-builder 自带的上传稳定
 import { execSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync, copyFileSync } from 'node:fs'
@@ -59,7 +60,7 @@ if (notesFile) notes = readFileSync(notesFile, 'utf8')
 else {
   const prev = out(`git tag -l "v*" --sort=-v:refname`).split('\n').find(t => t && t !== tag)
   const log = out(`git log ${prev ? prev + '..' : ''}${tag} --format="- %s"`).split('\n').filter(l => !/^- v\d/.test(l))
-  notes = `${log.join('\n') || '- 改进与修复'}\n\n已安装的会自动更新；首次安装请下载下方的 **Magpie-Setup-${version}.exe**。`
+  notes = `${log.join('\n') || '- 改进与修复'}\n\n已安装的会自动更新；首次安装请下载下方的 **Magpie-Setup-${version}.exe**，Mac 请下载 **Magpie-${version}-mac.dmg**（稍后自动补传）。`
 }
 writeFileSync('dist/notes.md', notes)
 
@@ -70,3 +71,4 @@ if (apk) files.push(`"${apk}"`)
 run(`gh release create ${tag} ${files.join(' ')} --title "${productName} ${version}" --notes-file dist/notes.md`)
 
 console.log(`\n✔ 已发布 ${tag}：` + out(`gh release view ${tag} --json url -q .url`))
+console.log('  Mac 安装包正在 GitHub Actions 上打包，完成后会自动传到这个 Release：gh run list --workflow mac.yml')

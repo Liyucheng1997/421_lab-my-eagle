@@ -1,5 +1,5 @@
 // 自动更新：安装版用 electron-updater 从 GitHub Releases 后台下载，退出时静默安装；
-// 便携版无法自我替换，只检查新版本并提示去下载页。
+// 便携版无法自我替换，只检查新版本并提示去下载页。Mac 版没有苹果开发者签名，系统不允许自动替换，也走这条路。
 const { app, net } = require('electron');
 const settings = require('./settings');
 
@@ -15,6 +15,7 @@ let manual = false; // 本次检查是用户手动发起的：要把“已是最
 let checking = null;
 let timer = null;
 
+const isMac = process.platform === 'darwin';
 const isPortable = () => !!process.env.PORTABLE_EXECUTABLE_DIR;
 
 function setStatus(next) {
@@ -52,14 +53,16 @@ function newer(a, b) {
   return false;
 }
 
-async function checkPortable() {
+async function checkRelease() {
   setStatus({ state: 'checking' });
   try {
     const res = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
     if (!res.ok) throw new Error(`GitHub 返回 ${res.status}`);
     const rel = await res.json();
     const version = String(rel.tag_name || '').replace(/^v/, '');
-    if (version && newer(version, app.getVersion())) setStatus({ state: 'available', version, url: rel.html_url, notes: String(rel.body || '').trim() });
+    // Mac 安装包比 Windows 的晚几分钟传上去，还没有就先不提示
+    const ready = !isMac || (rel.assets || []).some((a) => /\.dmg$/i.test(a.name));
+    if (version && ready && newer(version, app.getVersion())) setStatus({ state: 'available', version, url: rel.html_url, notes: String(rel.body || '').trim() });
     else setStatus({ state: 'none' });
   } catch (err) {
     setStatus({ state: 'error', message: err.message });
@@ -85,7 +88,7 @@ async function check(isManual = false) {
   const run = () => getUpdater().checkForUpdates().then((r) => {
     if (r && r.downloadPromise) r.downloadPromise.catch(() => {});
   }, () => {});
-  checking = (isPortable() ? checkPortable() : run()).finally(() => {
+  checking = (isMac || isPortable() ? checkRelease() : run()).finally(() => {
     checking = null;
   });
   return checking;

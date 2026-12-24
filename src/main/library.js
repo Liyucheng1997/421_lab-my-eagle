@@ -49,7 +49,7 @@ function genId() {
 }
 
 function safeName(name) {
-  const s = String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/, '').trim();
+  const s = String(name || '').normalize('NFC').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/, '').trim();
   return (s || '未命名').slice(0, 120);
 }
 
@@ -329,7 +329,8 @@ async function walk(dir, rel, out) {
 // 按相对路径在 parentId 下找或建文件夹
 function ensureFolderPath(parentId, names) {
   let pid = parentId;
-  for (const name of names) {
+  for (const raw of names) {
+    const name = raw.normalize('NFC'); // Mac 上的文件名可能是拆开的写法（é = e + ´），统一后两边才对得上
     const list = pid ? findFolder(pid)?.children || [] : meta.folders;
     let f = list.find((x) => x.name === name);
     if (!f) f = createFolderRaw(name, pid);

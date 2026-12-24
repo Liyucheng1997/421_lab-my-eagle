@@ -1,4 +1,4 @@
-import { h, bus, fmtNum, fmtSize } from './util.js';
+import { h, bus, fmtNum, fmtSize, isMac, modKey } from './util.js';
 import { icon } from './icons.js';
 import { state, setSection, folderPath } from './store.js';
 import { confirmBox, modal, toast, isModalOpen } from './ui.js';
@@ -320,7 +320,7 @@ export function initPhone(app, kind = 'phone') {
     node.classList.toggle('chosen', selection.has(item.id));
     node.onclick = e => {
       const last = view.findIndex(p => p.id === anchor);
-      if (!(e.ctrlKey || e.metaKey)) selection.clear();
+      if (!modKey(e)) selection.clear();
       if (e.shiftKey && last >= 0) {
         for (let j = Math.min(i,last); j <= Math.max(i,last); j++) selection.add(view[j].id);
       } else {
@@ -582,9 +582,9 @@ export function initPhone(app, kind = 'phone') {
   });
   document.addEventListener('keydown', e => {
     if (!active() || isModalOpen() || isViewerOpen() || isRecallOpen() || /INPUT|SELECT/.test(e.target.tagName)) return;
-    if (e.key === 'Delete') choose('trash');
+    if (e.key === 'Delete' || (isMac && e.key === 'Backspace')) choose('trash');
     if (e.key === 'Escape') { selection.clear(); controls(); }
-    if (e.ctrlKey && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }
+    if (modKey(e) && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }
     if (e.key === ' ' && selection.size) { e.preventDefault(); show(anchor && selection.has(anchor) ? anchor : view.find(i => selection.has(i.id)).id); }
   });
   api.onProgress(p => { progress = p; controls(); });

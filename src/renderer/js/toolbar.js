@@ -1,5 +1,5 @@
 // 顶栏（标题、搜索、筛选、排序、布局、缩略图大小、导入）和筛选条
-import { h, esc, bus, fmtNum, hex, parseHex, KIND_LABEL } from './util.js';
+import { h, esc, bus, fmtNum, hex, parseHex, KIND_LABEL, keyLabel } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, setSearch, setFilter, clearFilters, hasFilters, setSort, setLayout, SORTS, sectionTitle, allTags, reshuffle } from './store.js';
 import { menu, popover } from './ui.js';
@@ -24,9 +24,9 @@ export function initToolbar(container, contentEl, acts) {
       <button data-l="justified" title="自适应">${icon('justified')}</button>
       <button data-l="grid" title="网格">${icon('grid')}</button>
     </div>
-    <input type="range" class="size-slider no-drag" min="100" max="480" step="10" title="缩略图大小（Ctrl + 滚轮）">
+    <input type="range" class="size-slider no-drag" min="100" max="480" step="10" title="${keyLabel('缩略图大小（Ctrl + 滚轮）')}">
     <button class="tb-btn no-drag" data-a="ai" title="AI 助手（A）">${icon('sparkles')}</button>
-    <button class="tb-btn no-drag" data-a="inspector" title="显示 / 隐藏信息面板（Ctrl + I）">${icon('panelRight')}</button>
+    <button class="tb-btn no-drag" data-a="inspector" title="${keyLabel('显示 / 隐藏信息面板（Ctrl + I）')}">${icon('panelRight')}</button>
     <button class="btn btn-primary btn-sm no-drag" data-a="import" title="导入" aria-label="导入">${icon('plus')}导入</button>
   </header>`);
   container.appendChild(bar);

@@ -1,5 +1,5 @@
 // 素材网格：瀑布流 / 自适应 / 网格三种布局，只渲染可见区域，支持框选、多选、拖出到其他软件
-import { h, esc, bus, kindOf, fmtDuration, needsDecode } from './util.js';
+import { h, esc, bus, kindOf, fmtDuration, needsDecode, isMac, modKey, keyLabel } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, select, toggleSelect, selectRange, clearSelection, hasFilters, clearFilters } from './store.js';
 import { enqueue, needsDerive } from './thumbs.js';
@@ -186,7 +186,7 @@ function renderEmpty() {
   const anyLive = state.counts.all > 0;
   if (state.search || hasFilters()) html = `${icon('search')}<div class="t">没有符合条件的素材</div><div class="s">换个关键词，或者清除筛选条件试试</div><div class="btns"><button class="btn" data-a="clear">清除搜索和筛选</button></div>`;
   else if (state.section === 'trash') html = `${icon('trash')}<div class="t">回收站是空的</div><div class="s">删除的素材会先放在这里，可以随时恢复</div>`;
-  else if (!anyLive) html = `${icon('images')}<div class="t">把图片、视频、设计文件拖到这里</div><div class="s">也可以按 <span class="kbd">Ctrl</span> + <span class="kbd">V</span> 粘贴截图、复制的文件或图片网址<br>支持 JPG、PNG、GIF、WebP、SVG、MP4、字体、PSD 等任意文件</div><div class="btns"><button class="btn btn-primary" data-a="import">导入文件</button><button class="btn" data-a="importDir">导入文件夹</button></div>`;
+  else if (!anyLive) html = `${icon('images')}<div class="t">把图片、视频、设计文件拖到这里</div><div class="s">也可以按 <span class="kbd">${keyLabel('Ctrl')}</span> + <span class="kbd">V</span> 粘贴截图、复制的文件或图片网址<br>支持 JPG、PNG、GIF、WebP、SVG、MP4、字体、PSD 等任意文件</div><div class="btns"><button class="btn btn-primary" data-a="import">导入文件</button><button class="btn" data-a="importDir">导入文件夹</button></div>`;
   else if (state.section.startsWith('folder:')) html = `${icon('folder')}<div class="t">这个文件夹还是空的</div><div class="s">把素材拖到左侧的文件夹上，或者直接把文件拖进来</div>`;
   else html = `${icon('check')}<div class="t">这里没有素材</div><div class="s">${state.section === 'uncategorized' ? '所有素材都已经放进文件夹了' : state.section === 'untagged' ? '所有素材都已经打上标签了' : ''}</div>`;
   emptyEl.innerHTML = html;
@@ -274,14 +274,14 @@ function setupPointer() {
   let moved = false;
 
   wrap.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (isMac && e.ctrlKey)) return; // Mac 的 Ctrl + 点击是右键菜单
     wrap.focus({ preventScroll: true });
     if (e.target.closest('.peek')) return; // 放大镜：点击打开查看器，不改选中
     const id = cardAt(e.target);
     moved = false;
     if (id) {
       pressId = null;
-      if (e.ctrlKey || e.metaKey) toggleSelect(id);
+      if (modKey(e)) toggleSelect(id);
       else if (e.shiftKey) selectRange(id);
       else if (!state.selection.has(id)) select([id]);
       else pressId = id; // 已选中：松开时如果没拖动，再只选它
@@ -290,7 +290,7 @@ function setupPointer() {
     if (e.target.closest('.empty .btns')) return;
     // 空白处：框选
     const cr = canvas.getBoundingClientRect();
-    const base = e.ctrlKey || e.metaKey || e.shiftKey ? new Set(state.selection) : new Set();
+    const base = modKey(e) || e.shiftKey ? new Set(state.selection) : new Set();
     band = { x0: e.clientX - cr.left, y0: e.clientY - cr.top, base, el: null };
     const onMove = (ev) => {
       const r = canvas.getBoundingClientRect();
@@ -378,12 +378,18 @@ export function initGrid(container, options) {
   }).observe(wrap);
   setupPointer();
   initPeek(wrap);
-  // Ctrl + 滚轮调整缩略图大小
+  // Ctrl（Mac 用 ⌘）+ 滚轮调整缩略图大小。Mac 触控板双指捏合会变成一串带 ctrlKey 的小幅滚动，攒够一格才算一步
+  let pinch = 0;
   wrap.addEventListener(
     'wheel',
     (e) => {
-      if (!e.ctrlKey) return;
+      if (!e.ctrlKey && !(isMac && e.metaKey)) return;
       e.preventDefault();
+      if (isMac) {
+        pinch += e.deltaY;
+        if (Math.abs(pinch) < 12) return;
+        pinch = 0;
+      }
       bus.emit('size:step', e.deltaY < 0 ? 1 : -1);
     },
     { passive: false }

@@ -1,5 +1,5 @@
 // 标签管理页、欢迎页、设置对话框
-import { h, esc, bus, fmtNum } from './util.js';
+import { h, esc, bus, fmtNum, isMac } from './util.js';
 import { icon } from './icons.js';
 import { state, setSection, allTags } from './store.js';
 import { contextMenu, confirmBox, promptBox, toast, modal } from './ui.js';
@@ -131,11 +131,11 @@ export async function openSettings({ applyTheme }) {
   const up = await window.mag.update.status();
   const theme = localStorage.getItem('magpie-theme') || 'system';
   const body = h(`<div class="settings-list">
-    <div class="set-row"><div class="k"><b>外观</b><span>跟随系统会随 Windows 的深浅色自动切换</span></div>
+    <div class="set-row"><div class="k"><b>外观</b><span>跟随系统会随 ${isMac ? 'macOS' : 'Windows'} 的深浅色自动切换</span></div>
       <div class="seg" data-k="theme"><button data-v="system">跟随系统</button><button data-v="light">浅色</button><button data-v="dark">深色</button></div></div>
     <div class="set-row"><div class="k"><b>当前素材库</b><span>${esc(state.meta?.root || '')}</span></div><button class="btn btn-sm" data-a="reveal">打开位置</button></div>
     <div class="set-row"><div class="k"><b>AI 助手模型</b><span data-k="aiStatus">正在检测 Claude Code…</span></div><select class="input" data-k="aiModel" style="width:170px"></select></div>
-    <div class="set-row"><div class="k"><b>自动更新</b><span>${info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
+    <div class="set-row"><div class="k"><b>自动更新</b><span>${isMac ? '发现新版本时提醒你下载' : info.portable ? '便携版：发现新版本时提醒你下载' : '后台下载新版本，重启即完成更新'}</span></div><label class="switch"><input type="checkbox" ${s.autoUpdate ? 'checked' : ''}><i></i></label></div>
     <div class="set-row"><div class="k"><b>版本</b><span>Magpie ${esc(info.version)}${info.portable ? '（便携版）' : ''}${up.state === 'downloaded' ? ` · 新版本 ${esc(up.version)} 已下载` : ''}</span></div><button class="btn btn-sm" data-a="check">检查更新</button></div>
   </div>`);
   const m = modal({ title: '设置', body, width: 520 });
