@@ -1,5 +1,8 @@
-// AI 助手：调用本机的 Claude Code（claude 命令行，用你自己的订阅登录），看图 + 素材信息做分析。
+// AI 助手：看图 + 素材信息做分析。两种接法，在设置里选（settings.aiSource）：
+//   code  调用本机的 Claude Code（claude 命令行，用你自己的订阅登录）
+//   api   用自己的 API Key 直接连 Claude API（见 ai-api.js），电脑上不用装 Claude Code
 //
+// 接 Claude Code 时：
 // 每个素材一段对话，对应一个常驻的 `claude -p --input-format stream-json` 进程：
 //   第一条消息带上图片和素材信息，之后的追问直接写进同一个进程，Claude 记得前文。
 //   不加载任何工具、MCP、用户设置，只做看图聊天；进程闲置一段时间自动退出。
@@ -10,6 +13,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const api = require('./ai-api');
 
 const IDLE_MS = 10 * 60 * 1000;
 const MAX_LIVE = 3;
@@ -108,9 +112,20 @@ function runClaude(args, opts = {}) {
     : spawn(claudePath, args, { ...opts, env, windowsHide: true });
 }
 
+const source = () => (getSettings().aiSource === 'api' ? 'api' : 'code');
+// 换了接法、模型或 Key，已经开着的会话就不能再用了
+const setup = () => `${source()}|${model()}|${source() === 'api' ? api.revision() : ''}`;
+
 async function status() {
+  const hasKey = !!(await api.loadKey());
+  const base = { source: source(), hasKey, keyTail: api.tail(), models: MODELS, model: model() };
+  if (base.source === 'api') return { ok: hasKey, error: hasKey ? null : 'no-key', ...base };
+  return { ...base, ...(await codeStatus()) };
+}
+
+async function codeStatus() {
   claudePath = await findClaude();
-  if (!claudePath) return { ok: false, error: 'not-found', models: MODELS, model: model() };
+  if (!claudePath) return { ok: false, error: 'not-found' };
   const version = await new Promise((resolve) => {
     const p = runClaude(['--version']);
     let out = '';
@@ -122,7 +137,7 @@ async function status() {
       resolve(out.trim());
     }, 15000);
   });
-  return { ok: !!version, error: version ? null : 'not-runnable', path: claudePath, version, models: MODELS, model: model() };
+  return { ok: !!version, error: version ? null : 'not-runnable', path: claudePath, version };
 }
 
 const model = () => getSettings().aiModel || MODELS[0].id;
@@ -168,7 +183,7 @@ async function listRecords(root) {
   return all.filter(Boolean).sort((a, b) => b.at - a.at);
 }
 
-// ---------- 会话进程 ----------
+// ---------- 会话 ----------
 async function systemPromptFile(root) {
   const memory = isMemory(root);
   const file = path.join(userDir, 'ai-work', memory ? 'memory-prompt.md' : 'system-prompt.md');
@@ -183,25 +198,64 @@ function killSession(key, reason) {
   sessions.delete(key);
   clearTimeout(s.idle);
   s.dead = true;
-  try {
-    s.proc.stdin.end();
-  } catch {}
-  try {
-    s.proc.kill();
-  } catch {}
+  s.close();
   if (s.turn) finishTurn(s, { error: reason || '已停止' });
+}
+
+// 同时活着的会话不超过 MAX_LIVE 个，先关掉最久没用的空闲会话
+function makeRoom() {
+  const idle = [...sessions.values()].filter((s) => !s.turn).sort((a, b) => a.used - b.used);
+  while (sessions.size >= MAX_LIVE && idle.length) killSession(idle.shift().key);
+}
+
+// 直连 API：对话（含图片）留在内存里，每次追问整段发过去，图片和前文走缓存
+async function startApiSession(key, root, id) {
+  if (!(await api.loadKey())) throw new Error('还没有填写 API Key，请到设置里填写。');
+  makeRoom();
+  const messages = [];
+  const use = model();
+  let stream = null;
+  const s = { key, root, id, turn: null, used: Date.now(), dead: false, close: () => stream?.abort() };
+  s.send = async (content) => {
+    messages.push({ role: 'user', content });
+    try {
+      const r = await api.send({ model: use, system: isMemory(root) ? MEMORY_PROMPT : SYSTEM_PROMPT, messages, onEvent: (ev) => s.turn && onStreamEvent(s, ev) });
+      stream = r.stream;
+      if (s.dead) stream.abort(); // 还没连上就按了停止
+      const msg = await r.done;
+      if (s.dead) return;
+      const text = s.turn?.text || '';
+      if (msg.stop_reason === 'refusal') return finishTurn(s, { error: 'Claude 没有回答这个问题（被安全规则拦下了），换个问法试试。' });
+      if (!text) return finishTurn(s, { error: 'Claude 没有返回内容，请再试一次。' });
+      messages.push({ role: 'assistant', content: msg.content });
+      await finishTurn(s, { text: msg.stop_reason === 'max_tokens' ? `${text}\n\n（回答太长，后面被截断了）` : text });
+      // 中途换过模型的回答不能原样带回去，下次追问重新开一段（会带上文字记录）
+      if (msg.content.some((b) => b.type === 'fallback') && !s.turn && sessions.get(key) === s) killSession(key);
+    } catch (e) {
+      if (!s.dead && s.turn) finishTurn(s, { error: api.friendly(e) });
+    }
+  };
+  sessions.set(key, s);
+  return s;
 }
 
 async function startSession(key, root, id) {
   if (!claudePath) claudePath = await findClaude();
-  if (!claudePath) throw new Error('没有找到 Claude Code。请先安装 Claude Code 并在终端里运行一次 claude 登录。');
-  // 同时活着的进程不超过 MAX_LIVE 个，先关掉最久没用的空闲进程
-  const idle = [...sessions.values()].filter((s) => !s.turn).sort((a, b) => a.used - b.used);
-  while (sessions.size >= MAX_LIVE && idle.length) killSession(idle.shift().key);
+  if (!claudePath) throw new Error('没有找到 Claude Code。请先安装 Claude Code 并在终端里运行一次 claude 登录，或在设置里改用 API Key。');
+  makeRoom();
 
   const args = ['-p', '--model', model(), '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', '--system-prompt-file', await systemPromptFile(root)];
   const proc = runClaude(args, { cwd: path.join(userDir, 'ai-work') });
   const s = { key, root, id, proc, buf: '', stderr: '', turn: null, used: Date.now(), fresh: true, dead: false };
+  s.close = () => {
+    try {
+      proc.stdin.end();
+    } catch {}
+    try {
+      proc.kill();
+    } catch {}
+  };
+  s.send = (content) => proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
   sessions.set(key, s);
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (d) => onData(s, d));
@@ -226,6 +280,14 @@ function friendlyError(text) {
   return t.slice(0, 600);
 }
 
+function onStreamEvent(s, ev) {
+  if (ev.type === 'content_block_start' && ev.content_block?.type === 'thinking') emitTurn(s, { kind: 'thinking' });
+  if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+    s.turn.text += ev.delta.text;
+    emitTurn(s, { kind: 'delta', text: ev.delta.text });
+  }
+}
+
 function onData(s, chunk) {
   s.buf += chunk;
   let i;
@@ -242,12 +304,7 @@ function onData(s, chunk) {
     const t = s.turn;
     if (!t) continue;
     if (m.type === 'stream_event') {
-      const ev = m.event || {};
-      if (ev.type === 'content_block_start' && ev.content_block?.type === 'thinking') emitTurn(s, { kind: 'thinking' });
-      if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
-        t.text += ev.delta.text;
-        emitTurn(s, { kind: 'delta', text: ev.delta.text });
-      }
+      onStreamEvent(s, m.event || {});
     } else if (m.type === 'assistant' && !t.text) {
       // 没开流式分片时，从整条消息里取文字
       const txt = (m.message?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
@@ -322,15 +379,16 @@ async function ask(req) {
   const key = `${root}|${id}`;
   let s = sessions.get(key);
   if (s && s.turn) throw new Error('上一个问题还在回答中');
-  if (s && s.model !== model()) {
+  if (s && s.setup !== setup()) {
     killSession(key);
     s = null;
   }
   const history = await readHistory(root, id);
   const isNew = !s;
   if (isNew) {
-    s = await startSession(key, root, id);
-    s.model = model();
+    const now = setup();
+    s = await (source() === 'api' ? startApiSession : startSession)(key, root, id);
+    s.setup = now;
   }
   clearTimeout(s.idle);
   const at = Date.now();
@@ -338,15 +396,15 @@ async function ask(req) {
   await writeHistory(root, id, history, meta);
   s.turn = { text: '', userText: text, preset, at };
   const content = isNew ? firstContent({ image, images, context, history: history.slice(0, -1), text }) : [{ type: 'text', text }];
-  s.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
   emitTurn(s, { kind: 'start', messages: history });
+  s.send(content);
   return { messages: history };
 }
 
 // 渲染进程先问一下要不要带图（进程还活着就不用重发图片）
 function needsImage(root, id) {
   const s = sessions.get(`${root}|${id}`);
-  return !s || s.model !== model();
+  return !s || s.setup !== setup();
 }
 
 module.exports = {
@@ -354,9 +412,14 @@ module.exports = {
     userDir = opts.userDir;
     send = opts.send;
     getSettings = opts.getSettings;
+    api.init(userDir);
   },
   register(ipcMain) {
     ipcMain.handle('ai:status', () => status());
+    ipcMain.handle('ai:setKey', async (_e, value) => {
+      await api.setKey(value);
+      return status();
+    });
     ipcMain.handle('ai:history', (_e, root, id) => readHistory(root, id));
     // 照片回顾：对话 + 当时用的照片 + 正在写的内容（窗口关掉再打开时接得上）
     ipcMain.handle('ai:record', async (_e, root, id) => ({ ...(await readRecord(historyFile(root, id))), turn: sessions.get(`${root}|${id}`)?.turn?.text ?? null }));

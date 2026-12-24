@@ -1,12 +1,16 @@
-// 在 Mac 上把打好包的应用真正跑一遍：node tests/smoke-mac.mjs /Applications/Magpie.app
+// 把打好包的应用真正跑一遍：
+//   Mac      node tests/smoke.mjs /Applications/Magpie.app
+//   Windows  node tests/smoke.mjs dist/win-unpacked/Magpie.exe
 // 用独立的配置目录和临时素材库，但会改系统剪贴板、发送真实按键，适合在 CI 里跑。截图存到 smoke/。
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import assert from 'node:assert/strict';
 
-const appPath = process.argv[2];
+const MAC = process.platform === 'darwin';
+const appPath = path.resolve(process.argv[2]);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-smoke-'));
 const shots = path.resolve('smoke');
 fs.mkdirSync(shots, { recursive: true });
@@ -20,12 +24,44 @@ fs.mkdirSync(path.join(home, '.local/bin'), { recursive: true });
 fs.writeFileSync(path.join(home, '.local/bin/claude'), '#!/bin/sh\necho "9.9.9 (Claude Code)"\n', { mode: 0o755 });
 
 let child, ws, seq = 0;
+// 假的 Claude API：验证 Key、流式回答、追问时带上前文
+const calls = [];
+const apiServer = http.createServer(async (req, res) => {
+  let body = '';
+  for await (const c of req) body += c;
+  if (req.headers.authorization !== 'Bearer sk-ant-good') {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid API key' } }));
+  }
+  if (req.url.startsWith('/v1/models')) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ data: [], has_more: false, first_id: null, last_id: null }));
+  }
+  const r = JSON.parse(body);
+  calls.push(r);
+  const text = `第${calls.length}次回答`;
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const ev = (o) => res.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
+  ev({ type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: r.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+  ev({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } });
+  ev({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig' } });
+  ev({ type: 'content_block_stop', index: 0 });
+  ev({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+  for (const c of text) ev({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: c } });
+  if (JSON.stringify(r.messages.at(-1)).includes('慢慢说')) return; // 一直不结束，用来测“停止”
+  ev({ type: 'content_block_stop', index: 1 });
+  ev({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+  ev({ type: 'message_stop' });
+  res.end();
+});
+await new Promise((r) => apiServer.listen(0, '127.0.0.1', r));
+
 const waiting = new Map();
 const errors = [];
 
 async function launch() {
-  child = spawn(path.join(appPath, 'Contents/MacOS/Magpie'), ['--remote-debugging-port=9333'], {
-    env: { ...process.env, MAGPIE_USER_DATA: path.join(tmp, 'data'), USERPROFILE: home }, stdio: 'inherit',
+  child = spawn(MAC ? path.join(appPath, 'Contents/MacOS/Magpie') : appPath, ['--remote-debugging-port=9333'], {
+    env: { ...process.env, MAGPIE_USER_DATA: path.join(tmp, 'data'), ...(MAC ? { USERPROFILE: home } : {}), MAGPIE_API_URL: `http://127.0.0.1:${apiServer.address().port}` }, stdio: 'inherit',
   });
   let page;
   for (let i = 0; i < 60 && !page; i++) {
@@ -58,14 +94,16 @@ async function js(expression) {
 async function shot(name) {
   const { data } = await cdp('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(data, 'base64'));
-  try { execFileSync('/usr/sbin/screencapture', ['-x', path.join(shots, `${name}-screen.png`)]); } catch {}
+  if (MAC) try { execFileSync('/usr/sbin/screencapture', ['-x', path.join(shots, `${name}-screen.png`)]); } catch {}
 }
 async function quit() {
   const gone = new Promise((r) => child.once('exit', r));
-  keystroke('q');
-  assert.notEqual(await Promise.race([gone, sleep(15000).then(() => 'timeout')]), 'timeout', '⌘Q 没有退出');
+  if (MAC) keystroke('q');
+  else js('window.close()').catch(() => {});
+  assert.notEqual(await Promise.race([gone, sleep(15000).then(() => 'timeout')]), 'timeout', '没有正常退出');
 }
-const step = async (name, fn) => {
+const step = async (name, fn, only = true) => {
+  if (!only) return console.log('﹣ ' + name + '（只在 Mac 上测）');
   await fn();
   console.log('✔ ' + name);
 };
@@ -74,9 +112,9 @@ try {
   await launch();
   await step('启动，显示欢迎页', async () => {
     const info = await js('mag.app.info()');
-    assert.equal(info.platform, 'darwin');
+    assert.equal(info.platform, process.platform);
     assert(info.packaged);
-    assert.equal(await js('document.documentElement.dataset.os'), 'mac');
+    assert.equal(await js('document.documentElement.dataset.os || null'), MAC ? 'mac' : null);
     assert(await js(`!!document.querySelector('.welcome-card')`));
     await shot('1-welcome');
   });
@@ -84,12 +122,12 @@ try {
   const src = path.join(tmp, 'src');
   fs.mkdirSync(src);
   const png = path.resolve('build/icon.png');
-  const files = ["it's a \"test\" 喜鹊.png", 'cafe\u0301.png'].map((n) => path.join(src, n)); // é 是拆开的写法
+  const files = [MAC ? "it's a \"test\" 喜鹊.png" : "it's a test 喜鹊.png", 'cafe\u0301.png'].map((n) => path.join(src, n)); // é 是拆开的写法
   for (const f of files) fs.copyFileSync(png, f);
   const heic = path.join(src, 'photo.heic');
-  let hasHeic = true;
-  try { execFileSync('/usr/bin/sips', ['-s', 'format', 'heic', '/System/Library/CoreServices/DefaultDesktop.heic', '-Z', '1200', '--out', heic], { stdio: 'ignore' }); } catch { hasHeic = false; }
-  if (!hasHeic || !fs.existsSync(heic)) {
+  let hasHeic = MAC;
+  if (MAC) try { execFileSync('/usr/bin/sips', ['-s', 'format', 'heic', '/System/Library/CoreServices/DefaultDesktop.heic', '-Z', '1200', '--out', heic], { stdio: 'ignore' }); } catch { hasHeic = false; }
+  if (MAC && !fs.existsSync(heic)) {
     try { execFileSync('/usr/bin/sips', ['-s', 'format', 'heic', png, '--out', heic], { stdio: 'ignore' }); hasHeic = fs.existsSync(heic); } catch { hasHeic = false; }
   }
 
@@ -106,6 +144,13 @@ try {
     assert.equal((await js('mag.import.clipboard(null)')).length, 2);
     assert.equal((await js('mag.lib.snapshot()')).items.length, 4);
   });
+  await step('复制图片，再粘贴导入', async () => {
+    await js(`mag.lib.snapshot().then((s) => mag.items.copyImage(s.items[0].id))`);
+    const [id] = await js('mag.import.clipboard(null)');
+    const it = (await js('mag.lib.snapshot()')).items.find((i) => i.id === id);
+    assert.equal(it.ext, 'png');
+    assert.match(it.name, /^截图/);
+  });
   if (hasHeic) await step('HEIC 解码', async () => {
     const [id] = await js(`mag.import.paths([${JSON.stringify(heic)}], {})`);
     assert((await js(`mag.items.decode(${JSON.stringify(id)}, 0).then((r) => r.width)`)) > 0);
@@ -115,6 +160,35 @@ try {
     const st = await js('mag.ai.status()');
     assert(st.ok, JSON.stringify(st));
     assert.match(st.version, /9\.9\.9/);
+  }, MAC);
+  await step('用 API Key 对话：验证、存 Key、流式回答、追问、停止', async () => {
+    await js(`mag.settings.set({ aiSource: 'api' })`);
+    assert.equal((await js('mag.ai.status()')).error, 'no-key');
+    await assert.rejects(js(`mag.ai.setKey('sk-ant-bad')`), /API Key 无效/);
+    const st = await js(`mag.ai.setKey(' sk-ant-good\\n')`);
+    assert(st.ok && st.keyTail === 'good', JSON.stringify(st));
+    assert(!fs.readFileSync(path.join(tmp, 'data/ai-key.bin')).includes('sk-ant-good'), 'Key 没有加密');
+    const talk = (text, extra = '') => js(`new Promise((resolve) => {
+      const off = mag.ai.onEvent((e) => { if (e.kind === 'done' || e.kind === 'error') { off(); resolve(e); } });
+      mag.ai.ask({ root: 'phone:test', id: 'smoke', text: ${JSON.stringify(text)}, ${extra} });
+      ${text === '慢慢说' ? `setTimeout(() => mag.ai.stop('phone:test', 'smoke'), 1500);` : ''}
+    })`);
+    const image = `image: { type: 'image/jpeg', data: new Uint8Array([1, 2, 3]) }, context: '- 名称：测试'`;
+    assert.equal((await talk('这是什么', image)).text, '第1次回答');
+    assert.equal(await js(`mag.ai.needsImage('phone:test', 'smoke')`), false);
+    assert.equal((await talk('再说说')).text, '第2次回答');
+    assert.equal(calls[0].messages[0].content[0].type, 'image');
+    assert.deepEqual(calls[1].messages.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.deepEqual(calls[1].messages[0], calls[0].messages[0]);
+    assert.equal(calls[1].messages[1].content[0].signature, 'sig');
+    const stopped = await talk('慢慢说');
+    assert.equal(stopped.error, '已停止');
+    assert.equal(stopped.messages.length, 6);
+    await js(`mag.settings.set({ aiModel: 'claude-haiku-5-5' })`);
+    assert.equal(await js(`mag.ai.needsImage('phone:test', 'smoke')`), true);
+    await talk('换个模型');
+    assert.equal(calls.at(-1).model, 'claude-haiku-5-5');
+    assert.equal(calls.at(-1).fallbacks, undefined);
   });
   await step('手机配对二维码', async () => {
     const st = await js('mag.phone.state()');
@@ -128,7 +202,7 @@ try {
     await sleep(4000);
     assert(await js(`document.querySelectorAll('.card, .item, [data-id]').length`) > 0);
     // 左上角三个按钮的位置不能压到界面上的按钮
-    assert(await js(`document.querySelector('.lib-switch').getBoundingClientRect().left >= 80`));
+    if (MAC) assert(await js(`document.querySelector('.lib-switch').getBoundingClientRect().left >= 80`));
     await shot('2-library');
   });
   await step('⌘A 全选素材、⌘V 粘贴进搜索框', async () => {
@@ -148,19 +222,20 @@ try {
     keystroke('x');
     await sleep(500);
     assert.equal(await js(`document.querySelector('.search input').value`), '');
-  });
+  }, MAC);
   await step('预览', async () => {
     await js(`document.activeElement.blur()`);
     const { x, y } = await js(`(() => { const r = document.querySelector('[data-id]').getBoundingClientRect(); return { x: r.x + 40, y: r.y + 40 }; })()`);
     for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
     await sleep(1500);
-    assert(await js(`document.querySelector('.viewer [data-a=close]').getBoundingClientRect().left >= 80`));
+    if (MAC) assert(await js(`document.querySelector('.viewer [data-a=close]').getBoundingClientRect().left >= 80`));
     await shot('3-viewer');
   });
-  await step('⌘Q 退出', quit);
+  await step('退出', quit);
   await launch();
   await step('重新打开，记得上次的素材库', async () => {
     assert((await js('mag.lib.snapshot()')).items.length >= 4);
+    assert((await js('mag.ai.status()')).ok, '重开后 API Key 读不出来');
     await quit();
   });
   assert.deepEqual(errors, [], '界面有报错');

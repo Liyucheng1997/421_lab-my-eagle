@@ -106,6 +106,7 @@ async function emptyTrash() {
   if (ok) run(() => mag.items.destroy(ids), '回收站已清空');
 }
 bus.on('trash:empty', emptyTrash);
+bus.on('settings:open', (o) => openSettings({ applyTheme, ...o }));
 
 function exportItems(ids) {
   run(() => mag.items.exportTo(ids), (n) => (n ? `已导出 ${n} 个文件` : '已取消'));

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, nativeTheme, net, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, nativeTheme, net, Menu, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -8,6 +8,7 @@ const updater = require('./update-service');
 const ai = require('./ai');
 const heic = require('./heic');
 const mac = require('./mac');
+const clipboard = require('./clipboard');
 
 const isMac = process.platform === 'darwin';
 const isDev = process.argv.includes('--dev');
@@ -182,18 +183,17 @@ async function download(url, opts = {}) {
 
 // ---------- 剪贴板 ----------
 async function importClipboard(folderId) {
-  const formats = clipboard.availableFormats();
   // 资源管理器里复制的文件
   const files = await readClipboardFiles();
   if (files.length) return library.importPaths(files, { folderId }, (d, t) => send('import:progress', { done: d, total: t }));
-  const img = clipboard.readImage();
-  if (!img.isEmpty()) {
+  const png = await clipboard.readImage();
+  if (png) {
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    return [await library.importBuffer(img.toPNG(), `截图 ${stamp}.png`, { folders: folderId ? [folderId] : [] })];
+    return [await library.importBuffer(png, `截图 ${stamp}.png`, { folders: folderId ? [folderId] : [] })];
   }
-  const text = clipboard.readText().trim();
+  const text = (await clipboard.readText()).trim();
   if (/^(https?:\/\/|data:image\/)/i.test(text)) return [await download(text, { folderId })];
-  if (!formats.length) throw new Error('剪贴板是空的');
+  if (await clipboard.isEmpty()) throw new Error('剪贴板是空的');
   throw new Error('剪贴板里没有可导入的图片、文件或网址');
 }
 
@@ -332,7 +332,7 @@ function register() {
     let img = p ? nativeImage.createFromPath(p) : null;
     if ((!img || img.isEmpty()) && p && /\.hei[cf]$/i.test(p)) img = nativeImage.createFromBuffer((await heic.decode(p, 0)).jpeg);
     if (!img || img.isEmpty()) throw new Error('这个格式不能作为图片复制，试试“复制文件”');
-    clipboard.writeImage(img);
+    await clipboard.writeImage(img);
   });
   ipcMain.on('items:startDrag', (e, ids) => {
     const files = ids.map((id) => library.filePathOf(id)).filter(Boolean);

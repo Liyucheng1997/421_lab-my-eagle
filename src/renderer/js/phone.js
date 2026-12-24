@@ -496,7 +496,7 @@ export function initPhone(app, kind = 'phone') {
     draw: () => openDraw(host),
     note: () => {
       const guess = usb || status.platform === 'ios' ? 0 : items.filter(i => !i.time && !i.saved).length;
-      return (guess ? '手机端是旧版，没有传来拍摄时间，日期只能看文件名。更新手机端后会更准。\n' : '') + '回顾和抽卡会把选中的照片缩小后发给 Claude，用你自己的订阅额度。';
+      return (guess ? '手机端是旧版，没有传来拍摄时间，日期只能看文件名。更新手机端后会更准。\n' : '') + '回顾和抽卡会把选中的照片缩小后发给 Claude，用你自己的订阅或 API 额度。';
     },
   };
   const rail = createRail(host);
