@@ -5,6 +5,12 @@ import { confirmBox, modal, toast, isModalOpen } from './ui.js';
 import { cleanErr } from './pages.js';
 import { openViewer, closeViewer, isViewerOpen } from './viewer.js';
 import { peekImage, hidePeek } from './peek.js';
+import { annotate, sections, groupByDay, dayLabel, monthLabel, hash, clock } from './moments.js';
+import { createRail } from './rail.js';
+import { openRecall, openDraw, isRecallOpen } from './recall.js';
+
+const CAMERA = '\u0001camera'; // 相册下拉框里“相机相册”这一项的值，不会和真相册重名
+const HEAD = 44; // 日期标题的高度
 
 const error = e => toast(cleanErr(e), 'error', 4800);
 const url = bytes => URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
@@ -28,6 +34,7 @@ export function initPhone(app, kind = 'phone') {
       </div>`;
   const panel = h(`<section class="phone hidden">
     <header class="drag"><b>手机互联</b><span></span><i></i>
+      <button class="icon-btn" data-action="rail" title="日历和回顾">${icon('calendar')}</button>
       <button class="icon-btn" data-action="refresh" title="刷新相册">${icon('refresh')}</button>
       <button class="btn" data-action="forget">断开并忘记</button>
     </header>
@@ -36,12 +43,13 @@ export function initPhone(app, kind = 'phone') {
       <div class="ph-tools">
         <select aria-label="相册"></select>
         <input class="input" type="search" placeholder="搜索照片名称">
+        <div class="seg ph-mode"><button data-m="day" title="按拍摄日期分组">按天</button><button data-m="month" title="按拍摄月份分组">按月</button><button data-m="none" title="不分组">平铺</button></div>
         <i></i><button class="btn" data-action="all">全选</button>
         <button class="btn btn-primary" data-action="copy">复制到…</button>
         <button class="btn" data-action="move">移动到…</button>
         <button class="btn btn-danger" data-action="trash">从手机删除</button>
       </div>
-      <div class="ph-scroll"><div class="ph-cards"></div><div class="ph-empty"></div></div>
+      <div class="ph-main"><div class="ph-scroll"><div class="ph-sticky"></div><div class="ph-cards"></div><div class="ph-empty"></div></div></div>
       <div class="ph-foot"><span></span><i></i><span>双击预览 · 拖到左侧文件夹以复制或移动</span></div>
     </div>
   </section>`);
@@ -52,6 +60,10 @@ export function initPhone(app, kind = 'phone') {
   const scroll = el('.ph-scroll'), cards = el('.ph-cards'), hint = el('.ph-hint');
   const active = () => state.section === kind;
   const selection = new Set(), cache = new Map(), loading = new Set();
+  const wanted = new Map(); // id → 等缩略图的人（日历封面、回顾、抽卡）；看得见的照片优先，这些排在后面
+  const sticky = el('.ph-sticky'), main = el('.ph-main');
+  let mode = localStorage.getItem('magpie-phone-mode') || 'day';
+  let days = new Map(), scoped = [], blocks = [], columns = 0, cell = 0, total = 0, held = -1;
   let status = {}, items = [], view = [], anchor = null, busy = false, progress = '', indexed = false;
   let generation = 0, expiry, version = 0, pairing = false, problem = '', byId = new Map();
   const big = new Map(); // id → blob URL of the large preview, shared by hover preview and viewer
@@ -118,9 +130,12 @@ export function initPhone(app, kind = 'phone') {
       }
       for (const value of cache.values()) URL.revokeObjectURL(value);
       cache.clear();
+      for (const w of wanted.values()) w.reject(Error('设备已断开'));
+      wanted.clear();
       selection.clear();
       indexed = false;
-      items = [];
+      items = scoped = [];
+      days = new Map();
       search.value = '';
       problem = '';
       album.replaceChildren();
@@ -132,17 +147,29 @@ export function initPhone(app, kind = 'phone') {
     indexed = true;
     byId = new Map(next.map(i => [i.id, i]));
     if (next.length) problem = '';
-    items = next;
+    items = annotate(next, usb || status.platform === 'ios');
     nav.querySelector('.count').textContent = fmtNum(next.length);
-    const previous = album.value;
+    // 第一次读到相册时，用上次选的范围
+    const previous = album.options.length ? album.value : localStorage.getItem('magpie-phone-scope') === 'camera' ? CAMERA : '';
     const albums = [...new Set(items.map(i => i.album))];
-    album.replaceChildren(new Option('全部照片', ''), ...albums.map(a => new Option(a, a)));
-    if (albums.includes(previous)) album.value = previous;
-    filter();
+    const camera = new Option('相机相册', CAMERA);
+    camera.disabled = !items.some(i => i.camera);
+    album.replaceChildren(new Option('全部照片', ''), camera, ...albums.map(a => new Option(a, a)));
+    if (albums.includes(previous) || (previous === CAMERA && !camera.disabled)) album.value = previous;
+    rescope();
+  }
+  const inScope = i => !album.value || (album.value === CAMERA ? i.camera : album.value === i.album);
+  function rescope(reset = false) {
+    scoped = items.filter(inScope);
+    days = groupByDay(scoped);
+    filter(reset);
+    if (active()) rail.update(days);
   }
   function filter(reset = false) {
     const term = search.value.toLowerCase().trim();
-    view = items.filter(i => (!album.value || album.value === i.album) && i.name.toLowerCase().includes(term));
+    view = term ? scoped.filter(i => i.name.toLowerCase().includes(term)) : scoped;
+    blocks = sections(view, mode);
+    columns = 0; // 重新排版
     const valid = new Set(view.map(i => i.id));
     for (const id of selection) if (!valid.has(id)) selection.delete(id);
     if (reset) scroll.scrollTop = 0;
@@ -163,81 +190,185 @@ export function initPhone(app, kind = 'phone') {
     action('trash').textContent = usb ? '从设备删除' : status.permanent ? '从手机永久删除' : '从手机删除';
     action('forget').disabled = busy;
     action('all').textContent = selection.size && selection.size === view.length ? '取消全选' : '全选';
-    for (const node of cards.children) node.classList.toggle('chosen', selection.has(node.dataset.id));
+    for (const node of cards.querySelectorAll('.ph-photo')) node.classList.toggle('chosen', selection.has(node.dataset.id));
+  }
+  function cached(id) {
+    const value = cache.get(id);
+    if (value) { cache.delete(id); cache.set(id, value); } // 最近用过的留得久
+    return value;
+  }
+  function load(id) {
+    loading.add(id);
+    const gen = generation;
+    api.preview(id, false).then(bytes => {
+      if (gen !== generation) return;
+      cache.set(id, url(bytes));
+      wanted.get(id)?.resolve(cache.get(id));
+      if (cache.size > 500) {
+        const first = cache.keys().next().value;
+        URL.revokeObjectURL(cache.get(first));
+        cache.delete(first);
+      }
+    }).catch(e => {
+      if (gen !== generation) return;
+      const node = [...cards.querySelectorAll('.ph-photo')].find(n => n.dataset.id === id);
+      if (node) { node.classList.add('failed'); node.querySelector('img').alt = '无法预览'; }
+      wanted.get(id)?.reject(e);
+    }).finally(() => {
+      loading.delete(id);
+      if (gen === generation) wanted.delete(id);
+      loadVisible();
+    });
   }
   function loadVisible() {
-    if (!active() || !status.connected) return;
-    for (const node of cards.children) {
+    if (!status.connected) return;
+    if (active()) for (const node of cards.querySelectorAll('.ph-photo')) {
       const id = node.dataset.id, img = node.querySelector('img');
       if (img.src || node.classList.contains('failed')) continue;
-      if (cache.has(id)) { img.src = cache.get(id); continue; }
-      if (loading.size >= 4 || loading.has(id)) continue;
-      loading.add(id);
-      const gen = generation;
-      api.preview(id, false).then(bytes => {
-        if (gen !== generation) return;
-        cache.set(id, url(bytes));
-        if (cache.size > 400) {
-          const first = cache.keys().next().value;
-          URL.revokeObjectURL(cache.get(first));
-          cache.delete(first);
-        }
-      }).catch(() => {
-        node.classList.add('failed');
-        img.alt = '无法预览';
-      }).finally(() => { loading.delete(id); loadVisible(); });
+      const src = cached(id);
+      if (src) img.src = src;
+      else if (loading.size < 4 && !loading.has(id)) load(id);
     }
+    for (const id of wanted.keys()) {
+      if (loading.size >= 4) break;
+      if (!loading.has(id)) load(id);
+    }
+  }
+  function thumb(id) {
+    const src = cached(id);
+    if (src) return Promise.resolve(src);
+    if (!status.connected) return Promise.reject(Error('设备已断开'));
+    if (!wanted.has(id)) {
+      const w = {};
+      w.promise = new Promise((resolve, reject) => { w.resolve = resolve; w.reject = reject; });
+      w.promise.catch(() => {});
+      wanted.set(id, w);
+      loadVisible();
+    }
+    return wanted.get(id)?.promise || Promise.reject(Error('无法预览'));
+  }
+  // 每一组的位置：标题 + 若干行。只在内容、分组或宽度变化时重算
+  function arrange() {
+    const next = Math.max(2, Math.floor(scroll.clientWidth / 172));
+    const w = Math.floor(scroll.clientWidth / next);
+    if (next === columns && w === cell) return;
+    columns = next;
+    cell = w;
+    total = 0;
+    for (const b of blocks) {
+      b.top = total;
+      b.body = total + (mode === 'none' ? 0 : HEAD);
+      total = b.body + Math.ceil(b.count / columns) * (cell + 23) + (mode === 'none' ? 0 : 8);
+    }
+    cards.style.height = total + 'px';
+  }
+  const blockAt = y => { // 包含 y 的那一组
+    let lo = 0, hi = blocks.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (blocks[mid].top <= y) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  };
+  function header(b) {
+    const node = h(`<div class="ph-day"><b></b><span></span><i></i>
+      <button class="btn btn-sm" data-a="pick">选择</button>
+      <button class="btn btn-sm" data-a="recall">${icon('sparkles')}回顾</button></div>`);
+    node.dataset.key = b.key;
+    node.querySelector('b').textContent = mode === 'month' ? monthLabel(b.key) : dayLabel(b.key);
+    node.querySelector('span').textContent = fmtNum(b.count) + ' 张';
+    node.querySelector('[data-a=pick]').onclick = () => {
+      const ids = view.slice(b.start, b.start + b.count).map(p => p.id);
+      const all = ids.every(id => selection.has(id));
+      for (const id of ids) if (all) selection.delete(id); else selection.add(id);
+      controls();
+    };
+    const recall = node.querySelector('[data-a=recall]');
+    if (b.key) recall.onclick = () => openRecall(host, { type: mode, key: b.key });
+    else recall.remove();
+    return node;
+  }
+  function jump(index, flash) {
+    if (index < 0 || !blocks.length) return;
+    arrange();
+    const b = blocks.find(x => index < x.start + x.count);
+    const top = index === b.start && mode === 'day' ? b.top : b.body + Math.floor((index - b.start) / columns) * (cell + 23) - (mode === 'none' ? 0 : HEAD);
+    scroll.scrollTop = top;
+    held = scroll.scrollTop; // 最后几天滚不到顶，别让“看得见的第一天”把日历又带走
+    rail.focus(view[index].day);
+    draw();
+    cards.animate([{ opacity: .35 }, { opacity: 1 }], { duration: 240, easing: 'ease-out' });
+    if (flash) [...cards.querySelectorAll('.ph-photo')].find(n => n.dataset.id === flash)?.classList.add('flash');
+  }
+  function find(test) { // 搜索词挡住了要去的照片时，先清掉搜索
+    if (search.value && !view.some(test)) { search.value = ''; filter(); }
+    return view.findIndex(test);
+  }
+  function photoNode(item, i) {
+    const node = h(`<div class="ph-photo" draggable="true"><div class="ph-thumb"><img draggable="false" alt="">
+      <span class="peek" title="悬停预览，点击打开">${icon('zoomIn')}</span></div><span class="ph-name"></span></div>`);
+    node.dataset.id = item.id;
+    node.querySelector('.ph-name').textContent = item.name;
+    // Same as library cards: hover the magnifier for a large preview, click it for the zoomable viewer.
+    const peek = node.querySelector('.peek');
+    let wait;
+    peek.onmouseenter = () => { clearTimeout(wait); wait = setTimeout(() => hover(item, node), 120); };
+    peek.onmouseleave = () => { clearTimeout(wait); hidePeek(); };
+    peek.onclick = e => { e.stopPropagation(); hidePeek(); show(item.id); };
+    peek.ondblclick = e => e.stopPropagation();
+    node.title = item.name + ' · ' + fmtSize(item.size) + (item.t ? '\n' + dayLabel(item.day) + ' ' + clock(item.t) : '');
+    node.classList.toggle('chosen', selection.has(item.id));
+    node.onclick = e => {
+      const last = view.findIndex(p => p.id === anchor);
+      if (!(e.ctrlKey || e.metaKey)) selection.clear();
+      if (e.shiftKey && last >= 0) {
+        for (let j = Math.min(i,last); j <= Math.max(i,last); j++) selection.add(view[j].id);
+      } else {
+        if (selection.has(item.id)) selection.delete(item.id);
+        else selection.add(item.id);
+        anchor = item.id;
+      }
+      controls();
+    };
+    node.ondblclick = () => show(item.id);
+    node.ondragstart = e => {
+      if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); controls(); }
+      e.dataTransfer.setData('application/x-magpie-phone', 'selection');
+      e.dataTransfer.effectAllowed = 'copyMove';
+    };
+    return node;
   }
   // Virtual rows avoid creating thousands of DOM nodes or queuing offscreen previews.
   function draw() {
     if (!active() || !status.connected || !scroll.clientWidth) return;
-    const columns = Math.max(2, Math.floor(scroll.clientWidth / 172));
-    const w = Math.floor(scroll.clientWidth / columns), height = w + 23;
-    const start = Math.max(0, Math.floor(scroll.scrollTop / height) - 1) * columns;
-    const end = Math.min(view.length, (Math.ceil((scroll.scrollTop + scroll.clientHeight) / height) + 1) * columns);
-    cards.style.height = Math.ceil(view.length / columns) * height + 'px';
-    const old = new Map([...cards.children].map(c => [c.dataset.id, c]));
-    for (let i = start; i < end; i++) {
-      const item = view[i];
-      let node = old.get(item.id);
-      if (!node) {
-        node = h(`<div class="ph-photo" draggable="true"><div class="ph-thumb"><img draggable="false" alt="">
-          <span class="peek" title="悬停预览，点击打开">${icon('zoomIn')}</span></div><span class="ph-name"></span></div>`);
-        node.dataset.id = item.id;
-        node.querySelector('.ph-name').textContent = item.name;
-        // Same as library cards: hover the magnifier for a large preview, click it for the zoomable viewer.
-        const peek = node.querySelector('.peek');
-        let wait;
-        peek.onmouseenter = () => { clearTimeout(wait); wait = setTimeout(() => hover(item, node), 120); };
-        peek.onmouseleave = () => { clearTimeout(wait); hidePeek(); };
-        peek.onclick = e => { e.stopPropagation(); hidePeek(); show(item.id); };
-        peek.ondblclick = e => e.stopPropagation();
-        node.title = item.name + ' · ' + fmtSize(item.size);
-        node.classList.toggle('chosen', selection.has(item.id));
-        node.onclick = e => {
-          const last = view.findIndex(p => p.id === anchor);
-          if (!(e.ctrlKey || e.metaKey)) selection.clear();
-          if (e.shiftKey && last >= 0) {
-            for (let j = Math.min(i,last); j <= Math.max(i,last); j++) selection.add(view[j].id);
-          } else {
-            if (selection.has(item.id)) selection.delete(item.id);
-            else selection.add(item.id);
-            anchor = item.id;
-          }
-          controls();
-        };
-        node.ondblclick = () => show(item.id);
-        node.ondragstart = e => {
-          if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); controls(); }
-          e.dataTransfer.setData('application/x-magpie-phone', 'selection');
-          e.dataTransfer.effectAllowed = 'copyMove';
-        };
-        cards.appendChild(node);
+    arrange();
+    const w = cell, height = w + 23, from = scroll.scrollTop, to = from + scroll.clientHeight;
+    const old = new Map([...cards.children].map(c => [c.dataset.id ?? 'day:' + c.dataset.key, c]));
+    let first = -1;
+    for (let n = blocks.length ? blockAt(Math.max(0, from - height)) : 0; n < blocks.length && blocks[n].top < to + height; n++) {
+      const b = blocks[n];
+      if (mode !== 'none') {
+        const key = 'day:' + b.key, node = old.get(key) || cards.appendChild(header(b));
+        old.delete(key);
+        node.style.top = b.top + 'px';
       }
-      old.delete(item.id);
-      node.style.cssText = 'width:' + w + 'px;left:' + (i % columns * w) + 'px;top:' + (Math.floor(i / columns) * height) + 'px';
+      const top = Math.max(0, Math.floor((from - b.body) / height));
+      const start = b.start + Math.max(0, top - 1) * columns;
+      const end = Math.min(b.start + b.count, b.start + Math.max(0, Math.ceil((to - b.body) / height) + 1) * columns);
+      if (first < 0 && b.body + Math.ceil(b.count / columns) * height > from + HEAD) first = Math.min(b.start + b.count - 1, b.start + top * columns);
+      for (let i = start; i < end; i++) {
+        const item = view[i], at = i - b.start;
+        const node = old.get(item.id) || cards.appendChild(photoNode(item, i));
+        old.delete(item.id);
+        node.style.cssText = 'width:' + w + 'px;left:' + (at % columns * w) + 'px;top:' + (b.body + Math.floor(at / columns) * height) + 'px';
+      }
     }
     for (const node of old.values()) node.remove();
+    // 吸顶的日期：标题滚出去之后，顶上仍看得到现在是哪天
+    const now = blocks[blocks.length ? blockAt(from) : 0];
+    if (mode === 'none' || !now || from <= now.top) sticky.replaceChildren();
+    else if (sticky.firstChild?.dataset.key !== now.key || sticky.block !== now) { sticky.replaceChildren(header(now)); sticky.block = now; }
+    if (held < 0 && first >= 0) rail.focus(view[first].day);
     loadVisible();
   }
   // Images fetched from the phone as blob URLs, most recent kept: large previews (HEIC already decoded)
@@ -270,13 +401,13 @@ export function initPhone(app, kind = 'phone') {
     // Real dimensions are unknown until the large preview arrives: use the thumbnail's shape, scaled up.
     const w = (img.naturalWidth || 4) * 100, hh = (img.naturalHeight || 3) * 100;
     peekImage(thumb, 'phone:' + item.id, { w, h: hh, src: cache.get(item.id), name: item.name,
-      info: (item.live ? '实况照片 · ' : '') + fmtSize(item.size), upgrade: () => large(item.id) });
+      info: (item.t ? dayLabel(item.day) + ' ' + clock(item.t) + ' · ' : '') + (item.live ? '实况照片 · ' : '') + fmtSize(item.size), upgrade: () => large(item.id) });
   }
-  function show(id) {
+  function show(id, ids) {
     if (!byId.has(id)) return;
     hidePeek();
     openViewer(id, {
-      ids: view.map(i => i.id),
+      ids: ids || view.map(i => i.id),
       item: key => {
         const p = byId.get(key);
         if (!p) return null;
@@ -287,7 +418,7 @@ export function initPhone(app, kind = 'phone') {
       large: key => large(key),
       full: key => original(key),
       onClose: key => {
-        if (!byId.has(key)) return;
+        if (ids || !byId.has(key)) return;
         selection.clear();
         selection.add(key);
         anchor = key;
@@ -337,6 +468,69 @@ export function initPhone(app, kind = 'phone') {
     const dialog = modal({ title: '已选择 ' + ids.length + ' 张手机照片', body, footer });
   }
 
+  // 给时光栏、回顾和抽卡用的接口
+  const host = {
+    root: () => 'phone:' + kind + '/' + (status.name || ''),
+    // key 会写进回顾的编号里：同一天的“相机相册”和“全部照片”是两份回顾
+    scope: () => {
+      const custom = album.value && album.value !== CAMERA;
+      const options = [{ key: 'camera', label: '相机相册', count: items.filter(i => i.camera).length }, { key: 'all', label: '全部照片', count: items.length }];
+      if (custom) options.push({ key: 'a' + hash(album.value), label: album.value, count: scoped.length });
+      return { key: custom ? options[2].key : album.value ? 'camera' : 'all', label: album.value === CAMERA ? '相机相册' : album.value || '全部照片', options };
+    },
+    setScope: key => {
+      if (key !== 'camera' && key !== 'all') return;
+      album.value = key === 'camera' ? CAMERA : '';
+      localStorage.setItem('magpie-phone-scope', key);
+      rescope(true);
+      refreshDone();
+    },
+    photos: () => scoped,
+    all: () => items,
+    days: () => days,
+    connected: () => !!status.connected,
+    thumb, large, show,
+    jump: day => jump(find(p => p.day === day)),
+    reveal: id => jump(find(p => p.id === id), id),
+    recall: spec => openRecall(host, spec),
+    draw: () => openDraw(host),
+    note: () => {
+      const guess = usb || status.platform === 'ios' ? 0 : items.filter(i => !i.time && !i.saved).length;
+      return (guess ? '手机端是旧版，没有传来拍摄时间，日期只能看文件名。更新手机端后会更准。\n' : '') + '回顾和抽卡会把选中的照片缩小后发给 Claude，用你自己的订阅额度。';
+    },
+  };
+  const rail = createRail(host);
+  main.appendChild(rail.el);
+  async function refreshDone() {
+    if (!status.connected) return;
+    const scope = host.scope().key;
+    const list = await window.mag.ai.list(host.root()).catch(() => []);
+    rail.setDone(new Set(list.filter(r => r.meta?.scope === scope && r.meta.type !== 'card').map(r => r.meta.key)));
+  }
+  bus.on('recall:saved', () => active() && refreshDone());
+  function toggleRail(on) {
+    panel.classList.toggle('with-rail', on);
+    action('rail').classList.toggle('active', on);
+  }
+  toggleRail((localStorage.getItem('magpie-phone-rail') ?? (innerWidth >= 1080 ? '1' : '0')) === '1');
+  action('rail').onclick = () => {
+    const on = !panel.classList.contains('with-rail');
+    localStorage.setItem('magpie-phone-rail', on ? '1' : '0');
+    toggleRail(on);
+  };
+  const modes = panel.querySelectorAll('.ph-mode button');
+  const drawMode = () => modes.forEach(b => b.classList.toggle('active', b.dataset.m === mode));
+  drawMode();
+  modes.forEach(b => (b.onclick = () => {
+    if (b.dataset.m === mode) return;
+    const at = view.find(p => p.day && p.day === rail.current());
+    mode = b.dataset.m;
+    localStorage.setItem('magpie-phone-mode', mode);
+    drawMode();
+    filter();
+    if (at) jump(view.indexOf(at)); // 换分组方式，人还停在原来那天
+  }));
+
   nav.onclick = () => setSection(kind);
   nav.onkeydown = e => { if (e.key === 'Enter') nav.click(); };
   if (!usb) {
@@ -353,9 +547,18 @@ export function initPhone(app, kind = 'phone') {
     controls();
   };
   for (const op of ['copy','move','trash']) action(op).onclick = () => choose(op);
-  scroll.onscroll = () => { hidePeek(); draw(); };
+  scroll.onscroll = () => {
+    hidePeek();
+    if (held >= 0 && Math.abs(scroll.scrollTop - held) > 2) held = -1;
+    draw();
+  };
   new ResizeObserver(draw).observe(scroll);
-  album.onchange = search.oninput = () => filter(true);
+  search.oninput = () => filter(true);
+  album.onchange = () => {
+    if (!album.value || album.value === CAMERA) localStorage.setItem('magpie-phone-scope', album.value ? 'camera' : 'all');
+    rescope(true);
+    refreshDone();
+  };
   bus.on('phone:drop', id => { if (active()) choose(null, id); });
   bus.on('section', async () => {
     nav.classList.toggle('active', active());
@@ -374,11 +577,11 @@ export function initPhone(app, kind = 'phone') {
       if (s.host) net.value = s.host;
     }
     showStatus(s);
-    if (s.connected) index(s.items);
+    if (s.connected) { index(s.items); refreshDone(); }
     else if (!usb && !s.remembered) pair();
   });
   document.addEventListener('keydown', e => {
-    if (!active() || isModalOpen() || isViewerOpen() || /INPUT|SELECT/.test(e.target.tagName)) return;
+    if (!active() || isModalOpen() || isViewerOpen() || isRecallOpen() || /INPUT|SELECT/.test(e.target.tagName)) return;
     if (e.key === 'Delete') choose('trash');
     if (e.key === 'Escape') { selection.clear(); controls(); }
     if (e.ctrlKey && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }

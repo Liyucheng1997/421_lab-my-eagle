@@ -10,7 +10,8 @@
 //   3. 键盘事件 BrowserBack / BrowserForward / Alt + 方向键（宏模拟按键时走这里）
 import { bus } from './util.js';
 import { state, setSection } from './store.js';
-import { isViewerOpen, openViewer, closeViewer } from './viewer.js';
+import { isViewerOpen, isGuestViewer, openViewer, closeViewer } from './viewer.js';
+import { isRecallOpen, closeRecall } from './recall.js';
 import { isModalOpen, closePopovers } from './ui.js';
 
 let hist = [];
@@ -50,6 +51,9 @@ function go(step) {
   // 菜单 / 弹窗开着时，侧键后退先把它关掉
   if (step < 0 && document.querySelector('.popover')) return closePopovers();
   if (isModalOpen()) return;
+  // 手机照片的预览、回顾和抽卡盖在页面上：后退先关掉最上面那层，前进不穿过去
+  if (isGuestViewer()) return void (step < 0 && closeViewer());
+  if (isRecallOpen()) return void (step < 0 && closeRecall());
   let i = pos + step;
   while (i >= 0 && i < hist.length && !valid(hist[i])) i += step; // 删掉的文件夹 / 标签跳过
   if (i < 0 || i >= hist.length) return;

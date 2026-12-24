@@ -21,12 +21,18 @@ final class Gallery {
     static final boolean CAN_TRASH = true;
     static final boolean PERMANENT = Build.VERSION.SDK_INT < 30;
     private static final String[] FIELDS = {_ID, PERMANENT ? DATE_MODIFIED : GENERATION_MODIFIED,
-            DISPLAY_NAME, SIZE, BUCKET_DISPLAY_NAME, VOLUME_NAME};
+            DISPLAY_NAME, SIZE, BUCKET_DISPLAY_NAME, VOLUME_NAME, DATE_TAKEN,
+            PERMANENT ? DATE_ADDED : DATE_MODIFIED, RELATIVE_PATH};
     private static final String VISIBLE = PERMANENT ? "is_pending=0" : "is_pending=0 AND is_trashed=0";
     private final ContentResolver resolver;
     private final Map<String, Uri> photos = new HashMap<>();
 
     Gallery(ContentResolver resolver) { this.resolver = resolver; }
+
+    // DCIM/Camera on most phones, DCIM/100MEDIA and the like on some; DCIM/Screenshots is not the camera.
+    private static boolean camera(String path) {
+        return path != null && path.matches("(?i)DCIM/(Camera|\\d{3}\\w*)(/.*)?");
+    }
 
     private String key(Cursor c) {
         return c.getString(5) + "/" + c.getLong(0) + "/" + c.getLong(1) + "/" + c.getLong(3);
@@ -42,8 +48,14 @@ final class Gallery {
             while (c.moveToNext()) {
                 String id = key(c);
                 photos.put(id, ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(c.getString(5)), c.getLong(0)));
-                page.put(new JSONObject().put("id", id).put("name", c.getString(2))
-                        .put("size", c.getLong(3)).put("album", Objects.toString(c.getString(4), "其他")));
+                JSONObject item = new JSONObject().put("id", id).put("name", c.getString(2))
+                        .put("size", c.getLong(3)).put("album", Objects.toString(c.getString(4), "其他"))
+                        .put("camera", camera(c.getString(8)));
+                // Time taken is missing for many saved pictures; the computer then goes by name, then by `saved`.
+                if (c.getLong(6) > 0) item.put("time", c.getLong(6));
+                long saved = c.getLong(PERMANENT ? 1 : 7); // DATE_MODIFIED either way, in seconds
+                if (saved > 0) item.put("saved", saved * 1000);
+                page.put(item);
                 if (page.length() == 300) {
                     link.send(new JSONObject().put("op", "page").put("items", page));
                     page = new JSONArray();

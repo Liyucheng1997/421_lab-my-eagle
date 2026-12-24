@@ -61,6 +61,7 @@ const P = {
   live: '<circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="5.8"/><circle cx="12" cy="12" r="9.6" stroke-dasharray="0.1 3.05"/>',
   arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
   arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  calendar: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
   square: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
   logo: '<rect x="3" y="7" width="13" height="13" rx="2.5" fill="currentColor" stroke="none" opacity=".35"/><rect x="8" y="4" width="13" height="13" rx="2.5" fill="currentColor" stroke="none"/>',
 };

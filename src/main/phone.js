@@ -190,7 +190,11 @@ class Phone {
               typeof name !== 'string' || typeof album !== 'string' || !Number.isSafeInteger(size) ||
               (live !== undefined && !(Number.isSafeInteger(live) && live > 0 && live <= MAX_IMAGE))) throw Error('索引格式错误');
           // live: byte size of the Live Photo's MOV, which travels with the photo (USB helper only).
-          this.incoming.set(id, live ? { id, name, size, album, live } : { id, name, size, album });
+          const photo = live ? { id, name, size, album, live } : { id, name, size, album };
+          // Optional, absent from older phone apps: time taken, time the file was saved (both ms), camera roll or not.
+          for (const key of ['time', 'saved']) if (Number.isSafeInteger(item[key]) && item[key] > 0) photo[key] = item[key];
+          if (typeof item.camera === 'boolean') photo.camera = item.camera;
+          this.incoming.set(id, photo);
         }
         return this.partial();
       }

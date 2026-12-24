@@ -236,7 +236,7 @@ function renderMsgs(toBottom) {
 
   if (aiStatus && !aiStatus.ok) {
     foot.classList.add('hidden');
-    box.innerHTML = setupCard();
+    box.innerHTML = setupCard(aiStatus);
     box.querySelector('[data-a=recheck]').onclick = async (e) => {
       e.currentTarget.disabled = true;
       await checkStatus(true);
@@ -279,9 +279,9 @@ function renderMsgs(toBottom) {
   if (toBottom || nearBottom) scroll.scrollTop = scroll.scrollHeight;
 }
 
-const errorHtml = (e) => `<div class="ai-error">${icon('alert')}<span>${esc(e)}</span></div>`;
+export const errorHtml = (e) => `<div class="ai-error">${icon('alert')}<span>${esc(e)}</span></div>`;
 
-function setupCard() {
+export function setupCard(aiStatus) {
   const nf = aiStatus.error === 'not-found';
   return `<div class="ai-empty ai-setup">${icon('alert')}<b>${nf ? '没有找到 Claude Code' : 'Claude Code 无法运行'}</b>
     <span>AI 助手用的是你电脑上的 Claude Code 和你自己的订阅额度。请先安装 Claude Code，并在终端里运行一次 <code>claude</code> 完成登录，然后点“重新检测”。</span>

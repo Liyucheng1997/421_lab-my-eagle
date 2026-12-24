@@ -432,6 +432,12 @@ class Program {
         return string.IsNullOrEmpty(folder) ? "其他" : folder;
     }
 
+    // The device reports the wall-clock time a photo was taken, without a zone: read it as this computer's local time.
+    static long Millis(DateTime date) {
+        if (date.Year < 1980) return 0;
+        return (DateTime.SpecifyKind(date, DateTimeKind.Local).ToUniversalTime().Ticks - 621355968000000000L) / 10000;
+    }
+
     static bool ready;
     static Dictionary<string, Photo> listing; // filled folder by folder while a list is running
     static int sent;
@@ -460,6 +466,8 @@ class Program {
             listing[key] = p;
             var item = Msg("id", key, "name", p.Name, "size", p.Size, "album", p.Album);
             if (p.Live != null) item["live"] = p.LiveSize;
+            long time = Millis(p.Date);
+            if (time > 0) item["time"] = time;
             page.Add(item);
             if (page.Count == 300) { Send(Msg("op", "page", "items", page), null); page = new List<object>(); }
         }

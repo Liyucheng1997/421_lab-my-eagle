@@ -16,6 +16,7 @@ let fontSeq = 0;
 let source = null;
 
 export const isViewerOpen = () => !!el;
+export const isGuestViewer = () => !!el && !!source; // 看的是手机照片，不在后退历史里
 
 export function openViewer(id, from = null) {
   if (el && source !== from) closeViewer();
