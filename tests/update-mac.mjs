@@ -29,7 +29,17 @@ sh('/usr/bin/ditto', target, next);
 sh('/usr/libexec/PlistBuddy', '-c', 'Set CFBundleShortVersionString 99.0.0', path.join(next, 'Contents/Info.plist'));
 sh('/usr/bin/codesign', '--force', '--sign', '-', next);
 const dmg = path.join(tmp, 'Magpie-99.0.0-mac.dmg');
-sh('/usr/bin/hdiutil', 'create', '-quiet', '-srcfolder', path.dirname(next), '-format', 'UDRO', '-volname', 'Magpie', dmg);
+// GitHub 的 Mac 机器上 hdiutil create 时好时坏（磁盘映像被系统占用等），隔几秒再试；错误原因会打印出来
+for (let i = 1; ; i++) {
+  try {
+    sh('/usr/bin/hdiutil', 'create', '-ov', '-srcfolder', path.dirname(next), '-format', 'UDRO', '-volname', 'Magpie', dmg);
+    break;
+  } catch (e) {
+    if (i === 5) throw e;
+    console.log(`﹣ 第 ${i} 次做 dmg 没成功，稍后再试`);
+    await sleep(5000);
+  }
+}
 const good = createHash('sha256');
 for await (const c of fs.createReadStream(dmg)) good.update(c);
 let digest = 'sha256:' + '0'.repeat(64);
