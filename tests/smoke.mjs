@@ -265,7 +265,7 @@ try {
   }, MAC);
   await step('预览', async () => {
     await js(`document.activeElement.blur()`);
-    const { x, y } = await js(`(() => { const r = document.querySelector('[data-id]').getBoundingClientRect(); return { x: r.x + 40, y: r.y + 40 }; })()`);
+    const { x, y } = await js(`(() => { const r = [...document.querySelectorAll('.card[data-id]')].find((c) => c.querySelector('img')).getBoundingClientRect(); /* 第一格可能是视频 */ return { x: r.x + 40, y: r.y + 40 }; })()`);
     for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
     await sleep(1500);
     assert(await js(`!!document.querySelector('.viewer img.main')`), '预览没有打开');
