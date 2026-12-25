@@ -1,4 +1,4 @@
-// MagpieUsb: reads photos from an iPhone / iPad plugged in by cable, through Windows Portable Devices (WPD).
+// MagpieUsb: reads photos and videos from an iPhone / iPad plugged in by cable, through Windows Portable Devices (WPD).
 // It speaks Magpie Link v1 (docs/手机互联.md) on stdin/stdout, so Magpie treats it like a phone app:
 // 4-byte big-endian JSON length, UTF-8 JSON, then `bytes` raw bytes when the JSON has them.
 // The process serves one device session: it waits for an Apple device, serves it, and exits when it is unplugged.
@@ -139,6 +139,8 @@ class Program {
     static readonly Guid Folder = new Guid("27E2E392-A111-48E0-AB0C-E17705A05F85");
     static readonly Guid Functional = new Guid("99ED0160-17FF-4C44-9D98-1D7A6F941921");
     static readonly string[] Images = { ".heic", ".heif", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".dng", ".tif", ".tiff", ".bmp", ".avif" };
+    static readonly string[] Videos = { ".mov", ".mp4", ".m4v" };
+    const long LiveMax = 128L << 20; // a MOV bigger than this is a video of its own, not a Live Photo's
 
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
     static readonly Stream Out = Console.OpenStandardOutput();
@@ -258,6 +260,45 @@ class Program {
             } finally { Marshal.FreeCoTaskMem(got); }
             return mem.ToArray();
         } finally { Marshal.ReleaseComObject(s); }
+    }
+    // Copies an object straight to disk, so a video of several GB never sits in memory. Returns its SHA-256.
+    // `target` null: only hash it.
+    static string Copy(string id, string target, long size, int req) {
+        if (Cancelled(req)) throw new IOException("已取消");
+        uint optimal = 0;
+        IStream s;
+        var key = ResourceDefault;
+        resources.GetStream(id, ref key, 0, ref optimal, out s);
+        IntPtr got = Marshal.AllocCoTaskMem(4);
+        try {
+            using (var sha = SHA256.Create())
+            using (Stream file = target == null ? Stream.Null : new FileStream(target, FileMode.Create, FileAccess.Write)) {
+                var buf = new byte[Math.Max(optimal, 1048576u)];
+                long done = 0;
+                while (true) {
+                    if (Cancelled(req)) throw new IOException("已取消");
+                    s.Read(buf, buf.Length, got);
+                    int n = Marshal.ReadInt32(got);
+                    if (n <= 0) break;
+                    file.Write(buf, 0, n);
+                    sha.TransformBlock(buf, 0, n, null, 0);
+                    done += n;
+                    Progress(req, done);
+                }
+                sha.TransformFinalBlock(buf, 0, 0);
+                if (done != size) throw new IOException("读取的文件大小不一致，请重试");
+                return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            }
+        } finally { Marshal.FreeCoTaskMem(got); Marshal.ReleaseComObject(s); }
+    }
+    static readonly HashSet<int> cancelled = new HashSet<int>(); // request numbers, added by the reader thread
+    static bool Cancelled(int req) { lock (cancelled) return cancelled.Contains(req); }
+    static long lastProgress;
+    // Tells Magpie we are still at it, so a long read does not count as a timeout.
+    static void Progress(int req, long done) {
+        if (Clock.ElapsedMilliseconds - lastProgress < 250) return;
+        lastProgress = Clock.ElapsedMilliseconds;
+        Send(Msg("op", "progress", "req", req, "done", done), null);
     }
     static string Sha(byte[] data) {
         using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
@@ -444,21 +485,26 @@ class Program {
     // One folder's photos (Live Photo MOVs attached), newest first, sent as soon as the folder is read.
     static void SendFolder(string folder, List<string> files, Dictionary<string, Entry> info) {
         var found = new List<Photo>();
+        var clips = new List<Photo>();
         var videos = new Dictionary<string, Photo>();
         foreach (var id in files) {
             var e = info[id];
             string ext = Path.GetExtension(e.Name).ToLowerInvariant();
             var p = new Photo { Id = id, Name = e.Name, Size = e.Size, Date = new DateTime(e.Ticks) };
             p.Album = Album(folder, p.Date);
-            if (ext == ".mov") videos[Path.GetFileNameWithoutExtension(e.Name).ToLowerInvariant()] = p;
-            else if (Array.IndexOf(Images, ext) >= 0 && p.Size > 0) found.Add(p);
+            if (p.Size > 0 && Array.IndexOf(Videos, ext) >= 0) {
+                clips.Add(p);
+                if (ext == ".mov" && p.Size <= LiveMax) videos[Path.GetFileNameWithoutExtension(e.Name).ToLowerInvariant()] = p;
+            } else if (Array.IndexOf(Images, ext) >= 0 && p.Size > 0) found.Add(p);
         }
         foreach (var p in found) {
             Photo mov;
-            if (videos.TryGetValue(Path.GetFileNameWithoutExtension(p.Name).ToLowerInvariant(), out mov) && mov.Size > 0) {
+            if (videos.TryGetValue(Path.GetFileNameWithoutExtension(p.Name).ToLowerInvariant(), out mov)) {
                 p.Live = mov.Id; p.LiveSize = mov.Size;
+                clips.Remove(mov);
             }
         }
+        found.AddRange(clips); // what is left is a video of its own
         found.Sort((a, b) => b.Date != a.Date ? b.Date.CompareTo(a.Date) : string.CompareOrdinal(b.Name, a.Name));
         var page = new List<object>();
         foreach (var p in found) {
@@ -567,6 +613,11 @@ class Program {
                     Send(Msg("req", req, "sha256", Sha(data)), data);
                     break;
                 }
+                case "save": { // the original written to a file by us: both ends are on this computer
+                    var p = Lookup(m["id"] as string, true);
+                    Send(Msg("req", req, "sha256", Copy(p.Id, m["path"] as string, p.Size, req)), null);
+                    break;
+                }
                 case "trash": Trash(req, m["items"] as System.Collections.ArrayList); break;
                 default: throw new IOException("不支持此操作");
             }
@@ -584,10 +635,11 @@ class Program {
         var ids = new List<string>();
         foreach (Dictionary<string, object> r in items) {
             var p = Lookup(r["id"] as string, true);
-            if (r.ContainsKey("sha256") && Sha(Read(p.Id, ResourceDefault, 512L << 20)) != (string)r["sha256"])
+            Progress(req, 0);
+            if (r.ContainsKey("sha256") && Copy(p.Id, null, p.Size, req) != (string)r["sha256"])
                 throw new IOException("原图已变化，已取消删除");
             ids.Add(p.Id);
-            if (p.Live != null) ids.Add(p.Live);
+            if (p.Live != null && !ids.Contains(p.Live)) ids.Add(p.Live);
         }
         var c = (IPortableDevicePropVariantCollection)new PortableDevicePropVariantCollection();
         IntPtr pv = Marshal.AllocCoTaskMem(24);
@@ -629,6 +681,7 @@ class Program {
                 if (!Fill(input, body)) break;
                 var m = Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(body));
                 if ((m["op"] as string) == "ping") { Send(Msg("op", "pong"), null); continue; }
+                if ((m["op"] as string) == "cancel") { lock (cancelled) cancelled.Add(Convert.ToInt32(m["req"])); continue; }
                 lock (Work) { Work.Enqueue(m); Monitor.Pulse(Work); }
             }
         } catch {}

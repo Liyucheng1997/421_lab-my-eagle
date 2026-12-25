@@ -9,6 +9,7 @@ const secret = () => randomBytes(32).toString('base64url');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const MAX_IMAGE = 128 * 1024 * 1024;
 const formats = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|dng|tiff?)$/i;
+const isVideo = name => /\.(mov|mp4|m4v)$/i.test(name);
 const viewable = /\.(jpe?g|png|gif|webp|avif|bmp|hei[cf])$/i; // what the viewer can show once HEIC is decoded
 // Hyper-V/WSL/VM switches only exist inside this PC; a phone on Wi-Fi can never reach them.
 const hostOnly = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|vboxnet|Docker|Loopback/i;
@@ -215,6 +216,11 @@ class Phone {
         this.send('phone:index', []);
         return this.send('phone:error', String(m.error));
       }
+      if (m.op === 'progress') {
+        // The device works on one request at a time: while it reports progress, none of the others is late.
+        for (const p of this.pending.values()) p.touch();
+        return this.pending.get(m.req)?.progress?.(m.done);
+      }
       const pending = this.pending.get(m.req);
       if (!pending) return;
       this.pending.delete(m.req);
@@ -237,7 +243,7 @@ class Phone {
     this.shown = now;
     this.loading = true;
     this.send('phone:index', [...this.incoming.values()]);
-    this.send('phone:progress', '正在读取相册… 已读到 ' + this.incoming.size + ' 张');
+    this.send('phone:progress', '正在读取相册… 已读到 ' + this.incoming.size + ' 项');
   }
   refresh() {
     if (!this.peer) return;
@@ -246,15 +252,22 @@ class Phone {
     this.again = false;
     write(this.peer, { op: 'list' });
   }
-  request(op, body) {
+  tell(message) { if (this.peer) write(this.peer, message); }
+  request(op, body, progress) {
     return new Promise((resolve, reject) => {
       if (!this.peer || this.pending.size >= 32) return reject(Error('手机离线或忙碌'));
       const req = ++this.seq;
-      const timer = setTimeout(() => {
-        this.pending.delete(req);
-        reject(Error('手机响应超时，请核对手机上的操作结果'));
-      }, op === 'trash' ? 180000 : 60000);
+      let timer;
+      const touch = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          this.pending.delete(req);
+          reject(Error('手机响应超时，请核对手机上的操作结果'));
+        }, op === 'trash' ? 180000 : 60000);
+      };
+      touch();
       this.pending.set(req, {
+        op, id: body?.id, path: body?.path, touch, progress,
         resolve: value => { clearTimeout(timer); resolve(value); },
         reject: err => { clearTimeout(timer); reject(err); },
       });
@@ -277,6 +290,8 @@ class Phone {
     if (!bytes) throw Error('无法预览');
     return bytes;
   }
+  // Videos go straight to disk, which only the cable helper can do (see UsbPhone).
+  async importVideo() { throw Error('暂不支持导入这台手机上的视频'); }
   async transfer({ ids, folder, mode }) {
     if (this.busy || !this.peer) throw Error('手机离线或有任务正在进行');
     if (!['copy','move','trash'].includes(mode) || !Array.isArray(ids) || !ids.length ||
@@ -296,7 +311,12 @@ class Phone {
         const item = this.photos.get(id);
         if (!item) throw Error('照片已变动，请刷新');
         const record = { id };
-        if (mode !== 'trash') {
+        if (mode !== 'trash' && isVideo(item.name)) {
+          const at = '正在保存 ' + (copied + 1) + ' / ' + ids.length;
+          this.send('phone:progress', at);
+          Object.assign(record, await this.importVideo(item, folder, percent => this.send('phone:progress', at + ' · 视频 ' + percent + '%')));
+          copied++;
+        } else if (mode !== 'trash') {
           if (!formats.test(item.name) || item.size < 1 || item.size > MAX_IMAGE) throw Error('仅支持 128 MiB 以内的常用图片格式');
           this.send('phone:progress', '正在保存 ' + (copied + 1) + ' / ' + ids.length);
           const { bytes, sha256 } = await this.request('original', { id });
@@ -330,7 +350,7 @@ class Phone {
       }
       return copied;
     } catch (e) {
-      throw Error((copied ? '已保存 ' + copied + ' 张。' : '') + e.message);
+      throw Error((copied ? '已保存 ' + copied + ' 项。' : '') + e.message);
     } finally {
       this.busy = false;
       this.send('phone:progress', '');
@@ -379,4 +399,4 @@ function register({ app, ipcMain, safeStorage, library, send }) {
   }
   app.on('before-quit', () => phone.stop(false));
 }
-module.exports = { Phone, register };
+module.exports = { Phone, isVideo, register };

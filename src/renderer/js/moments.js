@@ -27,9 +27,11 @@ export function dayKey(t) {
 export const monthOf = (day) => day.slice(0, 7);
 export const dateOf = (day) => new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +(day.slice(8, 10) || 1));
 
+export const isVideo = (p) => /\.(mov|mp4|m4v)$/i.test(p.name);
+
 // 相机拍的还是存下来的。安卓会直接告诉我们（DCIM/Camera）；旧版手机端看相册名。
 // 苹果设备不说，只能推断：IMG_ 开头的 HEIC、DNG、实况照片是相机拍的；JPG 只有在当月没有 HEIC 时才算
-// （手机设成“兼容性最佳”或早年的照片），否则多半是别人发来、从应用里存下的。截图是 PNG，不算。
+// （手机设成“兼容性最佳”或早年的照片），否则多半是别人发来、从应用里存下的。截图是 PNG，不算。IMG_ 开头的 MOV 是自己拍的视频。
 function markCamera(list, ios) {
   if (!ios) {
     for (const p of list) if (p.camera === undefined) p.camera = /^(camera|相机|\d{3}(andro|media)\w*)$/i.test(p.album);
@@ -37,7 +39,7 @@ function markCamera(list, ios) {
   }
   const native = (p) => /^IMG_E?\d+\.(hei[cf]|dng)$/i.test(p.name) || (p.live && /^IMG_/i.test(p.name));
   const months = new Set(list.filter(native).map((p) => monthOf(p.day)));
-  for (const p of list) p.camera = !!native(p) || (/^IMG_E?\d+\.jpe?g$/i.test(p.name) && !months.has(monthOf(p.day)));
+  for (const p of list) p.camera = !!native(p) || /^IMG_E?\d+\.mov$/i.test(p.name) || (/^IMG_E?\d+\.jpe?g$/i.test(p.name) && !months.has(monthOf(p.day)));
 }
 
 // 手机发来的索引 → 带上拍摄时间 t、日期 day、是否相机照片，新的在前；没有日期的放最后

@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const { fileURLToPath } = require('node:url');
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { UsbPhone, stdio } = require('../src/main/usb');
@@ -12,7 +14,7 @@ const image = Buffer.from('heic original'), video = Buffer.from('live photo moti
 // A stand-in for MagpieUsb.exe: same stdio framing, one Live Photo.
 const fake = `
 const frame = (m, data) => { if (data) m.bytes = data.length; const j = Buffer.from(JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(j.length); process.stdout.write(Buffer.concat([h, j, data || Buffer.alloc(0)])); };
-const image = Buffer.from('heic original'), video = Buffer.from('live photo motion');
+const image = Buffer.from('heic original'), video = Buffer.from('live photo motion'), clip = Buffer.from('long clip');
 const sha = d => require('crypto').createHash('sha256').update(d).digest('hex');
 frame({ op: 'hello', v: 1, platform: 'ios', name: 'Apple iPad', trash: true, permanent: true });
 let buf = Buffer.alloc(0);
@@ -20,8 +22,9 @@ process.stdin.on('data', d => {
   buf = Buffer.concat([buf, d]);
   while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
     const m = JSON.parse(buf.subarray(4, 4 + buf.readUInt32BE(0))); buf = buf.subarray(4 + buf.readUInt32BE(0));
-    if (m.op === 'list') { frame({ op: 'begin' }); frame({ op: 'page', items: [{ id: 'o1/' + image.length, name: 'IMG_1.HEIC', size: image.length, album: '2026 年 2 月', live: video.length }] }); frame({ op: 'end' }); }
+    if (m.op === 'list') { frame({ op: 'begin' }); frame({ op: 'page', items: [{ id: 'o1/' + image.length, name: 'IMG_1.HEIC', size: image.length, album: '2026 年 2 月', live: video.length }, ...(process.env.CLIP ? [{ id: 'v1/9', name: 'IMG_2.MOV', size: 9, album: 'x' }, { id: 'bad/9', name: 'IMG_3.MOV', size: 9, album: 'x' }] : [])] }); frame({ op: 'end' }); }
     if (m.op === 'original') { const d = m.part === 'live' ? video : image; frame({ req: m.req, sha256: sha(d) }, d); }
+    if (m.op === 'save') { require('fs').writeFileSync(m.path, clip); frame({ op: 'progress', req: m.req, done: 5 }); frame({ req: m.req, sha256: m.id === 'bad/9' ? 'x' : sha(clip) }); }
     if (m.op === 'trash') frame({ op: 'reply', req: m.req, trashed: JSON.stringify(m.items) === JSON.stringify([{ id: 'o1/' + image.length }]) });
   }
 });`;
@@ -50,6 +53,35 @@ test('cable helper: trusted without pairing, Live Photo copied with its video, d
   phone.disconnect();
   await gone;
   assert.equal(phone.status().connected, false);
+});
+
+test('videos: written straight into the library, watched from a temporary copy, corrupt ones rejected', { timeout: 10000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-usb-'));
+  const lib = require('../src/main/library');
+  lib.init({ cacheDir: path.join(dir, 'cache'), emit: () => {} });
+  await lib.open(await lib.create(path.join(dir, 'a.library')));
+  let indexed;
+  const ready = new Promise(resolve => { indexed = resolve; });
+  const events = [];
+  const phone = new UsbPhone(lib, (ev, data) => { if (ev === 'phone:index' && data.length === 3) indexed(data); else events.push([ev, data]); }, null, path.join(dir, 'clips'));
+  const child = spawn(process.execPath, ['-e', fake], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, CLIP: '1' } });
+  t.after(() => child.kill());
+  phone.accept(stdio(child));
+  await ready;
+  assert.equal(await phone.transfer({ ids: ['v1/9'], folder: '', mode: 'copy' }), 1);
+  const [it] = lib.snapshot().items;
+  assert.equal(it.name + '.' + it.ext, 'IMG_2.mov');
+  assert.equal(fs.readFileSync(it.filePath, 'utf8'), 'long clip');
+  assert(events.some(([ev, data]) => ev === 'phone:progress' && /视频 55%/.test(data)));
+  await assert.rejects(phone.transfer({ ids: ['bad/9'], folder: '', mode: 'move' }), /校验失败/);
+  const file = fileURLToPath(await phone.video('v1/9'));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'long clip');
+  const early = phone.video('bad/9'); // moved on before the request even went out
+  phone.cancelVideo('bad/9');
+  await assert.rejects(early, /已取消/);
+  phone.disconnect();
+  for (let i = 0; i < 40 && fs.existsSync(file); i++) await new Promise(r => setTimeout(r, 50));
+  assert.equal(fs.existsSync(file), false);
 });
 
 // Real device check, run by hand with an iPhone / iPad plugged in and unlocked:

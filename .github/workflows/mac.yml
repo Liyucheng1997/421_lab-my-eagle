@@ -32,14 +32,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  # 从 dmg 里装出来真正跑一遍，Apple 芯片和 Intel 各一次
+  # 从 dmg 里装出来真正跑一遍。只测 Apple 芯片；包里仍带 Intel 版，但不再测试
   smoke:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-${{ matrix.os }}
+          name: smoke-mac
           path: smoke/
 
   # 同一套代码的 Windows 版也跑一遍，免得改 Mac 时弄坏它

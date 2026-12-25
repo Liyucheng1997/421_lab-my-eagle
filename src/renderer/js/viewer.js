@@ -10,9 +10,10 @@ let index = 0;
 let view = { scale: 1, x: 0, y: 0, fit: true };
 let img = null;
 let live = null; // 实况照片的视频，叠在图片上、跟着一起缩放
+let leaving = null; // 离开正在看的视频时，别让设备继续白读
 let fontSeq = 0;
 // Photos that are not library items (a phone's): { ids, item(id) → { id, name, ext, size, thumbUrl },
-// full(id) → Promise<url> }. They have no file to open or analyse, and no place in navigation history.
+// full(id) → Promise<url>, video(id, percent) → Promise<url>, leave(id) }. They have no file to open or analyse, and no place in navigation history.
 let source = null;
 
 export const isViewerOpen = () => !!el;
@@ -31,6 +32,8 @@ export function openViewer(id, from = null) {
 
 export function closeViewer() {
   if (!el) return;
+  leaving?.();
+  leaving = null;
   el.querySelectorAll('video,audio').forEach((m) => m.pause());
   el.remove();
   el = null;
@@ -167,6 +170,25 @@ function onKey(e) {
   }
 }
 
+// 设备上的视频要先读到本机，读多少报多少；读好了直接播放
+function guestVideo(stage, it) {
+  const from = source;
+  const c = h(`<div class="viewer-center"><div class="viewer-other"><div class="tile">${it.thumbUrl ? `<img src="${esc(it.thumbUrl)}" style="width:100%;height:100%;object-fit:cover">` : ''}</div><div class="say">正在从设备读取视频…</div></div></div>`);
+  stage.appendChild(c);
+  const say = (text) => { const n = c.querySelector('.say'); if (n) n.textContent = text; };
+  from.video(it.id, (percent) => say(`正在从设备读取视频… ${percent}%`)).then((url) => {
+    if (!c.isConnected) return;
+    const tile = c.firstChild;
+    const v = h(`<video src="${esc(url)}" controls autoplay></video>`);
+    v.onerror = () => {
+      c.replaceChildren(tile);
+      say('这段视频的编码在这台电脑上放不了。复制到素材库后，可以用默认程序打开');
+    };
+    c.replaceChildren(v);
+  }).catch((e) => say(`读不出这段视频：${String(e.message || e).replace(/^.*Error: /, '')}`));
+  leaving = () => from.leave(it.id);
+}
+
 function go(d) {
   if (!list.length) return;
   index = (index + d + list.length) % list.length;
@@ -175,6 +197,8 @@ function go(d) {
 
 function show() {
   const it = source ? source.item(list[index]) : state.items.get(list[index]);
+  leaving?.();
+  leaving = null;
   const stage = el.querySelector('.viewer-stage');
   stage.querySelectorAll(':scope > :not(.viewer-nav)').forEach((n) => n.remove());
   stage.classList.remove('grab', 'pixel');
@@ -221,6 +245,8 @@ function show() {
     if (it.liveUrl) setupLive(stage, it);
     view.fit = true;
     fit();
+  } else if (k === 'video' && source) {
+    guestVideo(stage, it);
   } else if (k === 'video') {
     const c = h(`<div class="viewer-center"><video src="${esc(it.fileUrl)}" controls autoplay></video></div>`);
     stage.appendChild(c);

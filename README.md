@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **[手机互联（预览）](docs/手机互联.md)**：安卓手机扫码配对，局域网浏览、预览、复制、移动和删除照片，息屏后保持连接；iPhone / iPad 插数据线即可，不用装应用，实况照片连同视频一起导入
+- **[手机互联（预览）](docs/手机互联.md)**：安卓手机扫码配对，局域网浏览、预览、复制、移动和删除照片，息屏后保持连接；iPhone / iPad 插数据线即可，不用装应用，视频、实况照片都能浏览和导入
 - **时光**：手机照片按天 / 按月排成时间线，右侧日历用当天的照片做封面，点一下跳到那天；让 AI 看着照片陪你回顾某一天、某个月或往年今天；也可以抽卡，随机翻开一张老照片听 AI 讲讲当时。范围可选相机相册或全部照片
 
 - **导入**：拖入文件 / 文件夹（自动按目录结构建文件夹）、从浏览器拖图片、`Ctrl+V` 粘贴截图 / 复制的文件 / 图片网址、从网址下载
@@ -46,7 +46,7 @@ Mac 上把 `Ctrl` 换成 `⌘`；后退 / 前进是 `⌘[` / `⌘]`，触控板�
 
 - `Magpie-Setup-x.y.z.exe`：安装版，**会自动更新**（后台下载，点“立即重启”完成）
 - `Magpie-x.y.z-portable.exe`：便携版，免安装，有新版本时只提示去下载
-- `Magpie-x.y.z-mac.dmg`：Mac 版，Apple 芯片和 Intel 通用，1.7.0 起**会自动更新**（后台下载，点“立即重启”完成）
+- `Magpie-x.y.z-mac.dmg`：Mac 版，在 Apple 芯片（M1 及以后）上测试；也能装在 Intel Mac 上，但不再测试。1.7.0 起**会自动更新**（后台下载，点“立即重启”完成）
 
 安装包没有代码签名，Windows SmartScreen 拦截时点“更多信息 → 仍要运行”。
 
@@ -56,7 +56,7 @@ Mac 上把 `Ctrl` 换成 `⌘`；后退 / 前进是 `⌘[` / `⌘]`，触控板�
 2. 第一次打开会提示无法验证开发者：点“完成”，再到 系统设置 → 隐私与安全性，拉到底部点“仍要打开”。只需要做一次。
 3. 如果提示“已损坏”，在终端运行 `xattr -cr /Applications/Magpie.app` 后再打开。
 
-Mac 版用数据线连 iPhone / iPad 时只能浏览和复制，暂时不能移动、删除设备上的照片。更新后第一次打开，系统可能会问能不能使用钥匙串里的“Magpie Safe Storage”（用来解开保存的 API Key），输入开机密码并点“始终允许”。其他功能和 Windows 版一样，素材库也通用：把整个 `.library` 文件夹复制过去就能打开。
+更新后第一次打开，系统可能会问能不能使用钥匙串里的“Magpie Safe Storage”（用来解开保存的 API Key），输入开机密码并点“始终允许”。其他功能和 Windows 版一样，素材库也通用：把整个 `.library` 文件夹复制过去就能打开。
 
 ## 素材库结构
 
@@ -90,7 +90,7 @@ gh release create v1.0.0 dist/Magpie-Setup-1.0.0.exe dist/Magpie-Setup-1.0.0.exe
 
 `latest.yml` 和 `.blockmap` 是自动更新用的，少了它们客户端检测不到新版本。
 
-Mac 安装包由 GitHub Actions 打（`.github/workflows/mac.yml`）：Release 发布后自动打包，在 Apple 芯片和 Intel 的 Mac 上各试运行一遍，通过后补传到那个 Release。
+Mac 安装包由 GitHub Actions 打（`.github/workflows/mac.yml`）：Release 发布后自动打包，在 Apple 芯片的 Mac 上试运行一遍，通过后补传到那个 Release。
 
 ## 许可
 

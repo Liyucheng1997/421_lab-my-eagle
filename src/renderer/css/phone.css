@@ -103,3 +103,5 @@
 .ph-photo .ph-name { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin:6px 3px 0; font-size:12px; }
 .ph-foot { padding:10px 18px; border-top:1px solid var(--line); color:var(--text-2); font-size:12px; }
 .ph-empty:not(:empty) { text-align:center; color:var(--text-2); padding:15vh 0; }
+.ph-clip { position:absolute; left:7px; bottom:7px; height:20px; padding:0 7px 0 6px; border-radius:6px; background:rgba(0,0,0,.55); color:#fff; font-size:11px; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-variant-numeric:tabular-nums; pointer-events:none; }
+.ph-clip svg { width:10px; height:10px; fill:currentColor; }

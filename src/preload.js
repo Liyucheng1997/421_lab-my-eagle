@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('mag', {
     refresh: () => invoke('usb:refresh'),
     preview: (id, large) => invoke('usb:preview', id, large),
     original: id => invoke('usb:original', id),
+    video: id => invoke('usb:video', id), // → file: URL
+    cancelVideo: id => invoke('usb:cancelVideo', id),
+    onVideo: on('usb:video'), // { id, percent } while it is being read
     transfer: opts => invoke('usb:transfer', opts),
     onStatus: on('usb:status'),
     onIndex: on('usb:index'),

@@ -5,11 +5,12 @@ import { confirmBox, modal, toast, isModalOpen } from './ui.js';
 import { cleanErr } from './pages.js';
 import { openViewer, closeViewer, isViewerOpen } from './viewer.js';
 import { peekImage, hidePeek } from './peek.js';
-import { annotate, sections, groupByDay, dayLabel, monthLabel, hash, clock } from './moments.js';
+import { annotate, sections, groupByDay, dayLabel, monthLabel, hash, clock, isVideo } from './moments.js';
 import { createRail } from './rail.js';
 import { openRecall, openDraw, isRecallOpen } from './recall.js';
 
 const CAMERA = '\u0001camera'; // 相册下拉框里“相机相册”这一项的值，不会和真相册重名
+const VIDEO = '\u0001video'; // “视频”这一项
 const HEAD = 44; // 日期标题的高度
 
 const error = e => toast(cleanErr(e), 'error', 4800);
@@ -42,7 +43,7 @@ export function initPhone(app, kind = 'phone') {
     <div class="ph-online">
       <div class="ph-tools">
         <select aria-label="相册"></select>
-        <input class="input" type="search" placeholder="搜索照片名称">
+        <input class="input" type="search" placeholder="搜索名称">
         <div class="seg ph-mode"><button data-m="day" title="按拍摄日期分组">按天</button><button data-m="month" title="按拍摄月份分组">按月</button><button data-m="none" title="不分组">平铺</button></div>
         <i></i><button class="btn" data-action="all">全选</button>
         <button class="btn btn-primary" data-action="copy">复制到…</button>
@@ -63,6 +64,7 @@ export function initPhone(app, kind = 'phone') {
   const wanted = new Map(); // id → 等缩略图的人（日历封面、回顾、抽卡）；看得见的照片优先，这些排在后面
   const sticky = el('.ph-sticky'), main = el('.ph-main');
   let mode = localStorage.getItem('magpie-phone-mode') || 'day';
+  let shots = [], shotDays = new Map(); // 范围里的照片，不含视频：回顾和抽卡只看照片
   let days = new Map(), scoped = [], blocks = [], columns = 0, cell = 0, total = 0, held = -1;
   let status = {}, items = [], view = [], anchor = null, busy = false, progress = '', indexed = false;
   let generation = 0, expiry, version = 0, pairing = false, problem = '', byId = new Map();
@@ -154,17 +156,24 @@ export function initPhone(app, kind = 'phone') {
     const albums = [...new Set(items.map(i => i.album))];
     const camera = new Option('相机相册', CAMERA);
     camera.disabled = !items.some(i => i.camera);
-    album.replaceChildren(new Option('全部照片', ''), camera, ...albums.map(a => new Option(a, a)));
-    if (albums.includes(previous) || (previous === CAMERA && !camera.disabled)) album.value = previous;
+    const clips = items.some(isVideo) ? [new Option('视频', VIDEO)] : [];
+    album.replaceChildren(new Option(clips.length ? '全部照片和视频' : '全部照片', ''), camera, ...clips, ...albums.map(a => new Option(a, a)));
+    if (albums.includes(previous) || (previous === CAMERA && !camera.disabled) || (previous === VIDEO && clips.length)) album.value = previous;
     rescope();
   }
-  const inScope = i => !album.value || (album.value === CAMERA ? i.camera : album.value === i.album);
+  const inScope = i => !album.value || (album.value === CAMERA ? i.camera : album.value === VIDEO ? isVideo(i) : album.value === i.album);
   function rescope(reset = false) {
     scoped = items.filter(inScope);
     days = groupByDay(scoped);
+    shots = scoped.filter(i => !isVideo(i));
+    shotDays = shots.length === scoped.length ? days : groupByDay(shots);
     filter(reset);
     if (active()) rail.update(days);
   }
+  const amount = list => { // “12 张照片 · 3 段视频”
+    const clips = list.filter(isVideo).length;
+    return [list.length > clips || !clips ? fmtNum(list.length - clips) + ' 张照片' : '', clips ? fmtNum(clips) + ' 段视频' : ''].filter(Boolean).join(' · ');
+  };
   function filter(reset = false) {
     const term = search.value.toLowerCase().trim();
     view = term ? scoped.filter(i => i.name.toLowerCase().includes(term)) : scoped;
@@ -179,12 +188,12 @@ export function initPhone(app, kind = 'phone') {
     controls();
   }
   function controls() {
-    el('.ph-foot span').textContent = progress || fmtNum(view.length) + ' 张照片 · 已选 ' + fmtNum(selection.size) + ' 张' +
+    el('.ph-foot span').textContent = progress || amount(view) + ' · 已选 ' + fmtNum(selection.size) + ' 项' +
       (status.connected && !status.canTrash && !usb ? ' · 手机端版本过旧，不能移动和删除，请更新手机端' : '');
     for (const op of ['copy', 'move', 'trash']) {
       const node = action(op);
       node.disabled = busy || !selection.size || (op !== 'copy' && !status.canTrash);
-      node.title = op === 'copy' ? '' : !status.canTrash ? usb ? 'Mac 版暂时只能复制，不能移动和删除设备上的照片' : '手机端版本过旧，不支持删除。请安装新版 Magpie 手机互联' :
+      node.title = op === 'copy' ? '' : !status.canTrash ? usb ? '这台设备只能复制，不能移动和删除' : '手机端版本过旧，不支持删除。请安装新版 Magpie 手机互联' :
         !selection.size ? '先选择照片' : status.permanent ? '删除后无法恢复' : '';
     }
     action('trash').textContent = usb ? '从设备删除' : status.permanent ? '从手机永久删除' : '从手机删除';
@@ -276,7 +285,7 @@ export function initPhone(app, kind = 'phone') {
       <button class="btn btn-sm" data-a="recall">${icon('sparkles')}回顾</button></div>`);
     node.dataset.key = b.key;
     node.querySelector('b').textContent = mode === 'month' ? monthLabel(b.key) : dayLabel(b.key);
-    node.querySelector('span').textContent = fmtNum(b.count) + ' 张';
+    node.querySelector('span').textContent = fmtNum(b.count) + (view.slice(b.start, b.start + b.count).some(isVideo) ? ' 项' : ' 张');
     node.querySelector('[data-a=pick]').onclick = () => {
       const ids = view.slice(b.start, b.start + b.count).map(p => p.id);
       const all = ids.every(id => selection.has(id));
@@ -284,7 +293,7 @@ export function initPhone(app, kind = 'phone') {
       controls();
     };
     const recall = node.querySelector('[data-a=recall]');
-    if (b.key) recall.onclick = () => openRecall(host, { type: mode, key: b.key });
+    if (b.key && view.slice(b.start, b.start + b.count).some(p => !isVideo(p))) recall.onclick = () => openRecall(host, { type: mode, key: b.key });
     else recall.remove();
     return node;
   }
@@ -308,6 +317,7 @@ export function initPhone(app, kind = 'phone') {
     const node = h(`<div class="ph-photo" draggable="true"><div class="ph-thumb"><img draggable="false" alt="">
       <span class="peek" title="悬停预览，点击打开">${icon('zoomIn')}</span></div><span class="ph-name"></span></div>`);
     node.dataset.id = item.id;
+    if (isVideo(item)) node.querySelector('.ph-thumb').append(h(`<span class="ph-clip">${icon('play')}${fmtSize(item.size)}</span>`));
     node.querySelector('.ph-name').textContent = item.name;
     // Same as library cards: hover the magnifier for a large preview, click it for the zoomable viewer.
     const peek = node.querySelector('.peek');
@@ -401,7 +411,13 @@ export function initPhone(app, kind = 'phone') {
     // Real dimensions are unknown until the large preview arrives: use the thumbnail's shape, scaled up.
     const w = (img.naturalWidth || 4) * 100, hh = (img.naturalHeight || 3) * 100;
     peekImage(thumb, 'phone:' + item.id, { w, h: hh, src: cache.get(item.id), name: item.name,
-      info: (item.t ? dayLabel(item.day) + ' ' + clock(item.t) + ' · ' : '') + (item.live ? '实况照片 · ' : '') + fmtSize(item.size), upgrade: () => large(item.id) });
+      info: (item.t ? dayLabel(item.day) + ' ' + clock(item.t) + ' · ' : '') + (item.live ? '实况照片 · ' : isVideo(item) ? '视频 · ' : '') + fmtSize(item.size), upgrade: () => large(item.id) });
+  }
+  // 视频先从设备读到本机再播放；percent 随时报告读了多少
+  function watch(id, percent) {
+    if (!api.video) return Promise.reject(Error('暂不支持播放这台手机上的视频'));
+    const off = api.onVideo(e => e.id === id && percent(e.percent));
+    return api.video(id).finally(off);
   }
   function show(id, ids) {
     if (!byId.has(id)) return;
@@ -417,6 +433,8 @@ export function initPhone(app, kind = 'phone') {
       },
       large: key => large(key),
       full: key => original(key),
+      video: (key, percent) => watch(key, percent),
+      leave: key => api.cancelVideo?.(key),
       onClose: key => {
         if (ids || !byId.has(key)) return;
         selection.clear();
@@ -428,8 +446,9 @@ export function initPhone(app, kind = 'phone') {
   }
   function choose(mode, target) {
     if (busy || !selection.size || !status.connected) return;
+    const what = amount([...selection].map(id => byId.get(id)).filter(Boolean));
     const ids = [...selection], gen = generation, root = state.meta.root;
-    if (ids.length > 1000) return toast('请每次选择不超过 1000 张照片');
+    if (ids.length > 1000) return toast('请每次选择不超过 1000 项');
     const body = h('<div class="ph-confirm"><select aria-label="保存位置"></select><p></p></div>');
     const folder = body.querySelector('select');
     folder.add(new Option('素材库 · 未分类', ''));
@@ -438,9 +457,9 @@ export function initPhone(app, kind = 'phone') {
     folder.hidden = mode === 'trash';
     const gone = status.permanent ? '永久删除（这台手机没有系统回收站，无法恢复）' : '移入系统回收站';
     // By cable there is no prompt on the device: this dialog is the only confirmation.
-    const device = '设备上的照片会被删除，实况照片连同它的视频一起删除，请当作无法恢复。';
-    body.querySelector('p').textContent = usb && !status.canTrash ? '复制会保留设备上的原图，实况照片连同视频一起保存。Mac 版暂时不能移动和删除设备上的照片。' : usb ? (mode === 'trash' ? '确认后将从设备上删除所选照片。' + device + '电脑已保存的副本不受影响。' :
-      '复制会保留设备上的原图。移动会在全部原图（含实况视频）保存并校验后，从设备上删除。' + device) :
+    const device = '设备上的原件会被删除，实况照片连同它的视频一起删除，请当作无法恢复。';
+    body.querySelector('p').textContent = usb && !status.canTrash ? '复制会保留设备上的原件，实况照片连同视频一起保存。这台设备不支持移动和删除。' : usb ? (mode === 'trash' ? '确认后将从设备上删除所选的 ' + what + '。' + device + '电脑已保存的副本不受影响。' :
+      '复制会保留设备上的原件。移动会在全部原件（含实况视频）保存并校验后，从设备上删除。' + device) :
       mode === 'trash' ? '手机确认后将所选照片' + gone + '。电脑已保存的副本不受影响。' :
       '复制会保留手机原图。移动会在全部原图保存并校验后，请你在手机上确认' + gone + '。' +
       (status.canTrash ? '' : '（当前手机端版本不支持删除，只能复制。）');
@@ -459,13 +478,13 @@ export function initPhone(app, kind = 'phone') {
         try {
           await api.transfer({ ids, folder: dest, mode: op });
           selection.clear();
-          toast(({ copy: '已复制 ', move: '已移动 ', trash: usb ? '已从设备删除 ' : status.permanent ? '已从手机删除 ' : '已移入手机回收站 ' })[op] + ids.length + ' 张照片', 'success');
+          toast(({ copy: '已复制 ', move: '已移动 ', trash: usb ? '已从设备删除 ' : status.permanent ? '已从手机删除 ' : '已移入手机回收站 ' })[op] + what, 'success');
         } catch (e) { error(e); }
         finally { busy = false; controls(); }
       };
       footer.push(button);
     }
-    const dialog = modal({ title: '已选择 ' + ids.length + ' 张手机照片', body, footer });
+    const dialog = modal({ title: '已选择 ' + what, body, footer });
   }
 
   // 给时光栏、回顾和抽卡用的接口
@@ -474,9 +493,10 @@ export function initPhone(app, kind = 'phone') {
     // key 会写进回顾的编号里：同一天的“相机相册”和“全部照片”是两份回顾
     scope: () => {
       const custom = album.value && album.value !== CAMERA;
-      const options = [{ key: 'camera', label: '相机相册', count: items.filter(i => i.camera).length }, { key: 'all', label: '全部照片', count: items.length }];
-      if (custom) options.push({ key: 'a' + hash(album.value), label: album.value, count: scoped.length });
-      return { key: custom ? options[2].key : album.value ? 'camera' : 'all', label: album.value === CAMERA ? '相机相册' : album.value || '全部照片', options };
+      const label = album.value === VIDEO ? '视频' : album.value;
+      const options = [{ key: 'camera', label: '相机相册', count: items.filter(i => i.camera).length }, { key: 'all', label: items.some(isVideo) ? '全部' : '全部照片', count: items.length }];
+      if (custom) options.push({ key: 'a' + hash(album.value), label, count: scoped.length });
+      return { key: custom ? options[2].key : album.value ? 'camera' : 'all', label: album.value === CAMERA ? '相机相册' : label || '全部照片', options };
     },
     setScope: key => {
       if (key !== 'camera' && key !== 'all') return;
@@ -485,9 +505,9 @@ export function initPhone(app, kind = 'phone') {
       rescope(true);
       refreshDone();
     },
-    photos: () => scoped,
+    photos: () => shots,
     all: () => items,
-    days: () => days,
+    days: () => shotDays,
     connected: () => !!status.connected,
     thumb, large, show,
     jump: day => jump(find(p => p.day === day)),

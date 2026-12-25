@@ -347,7 +347,17 @@ async function addFile(src, opts = {}) {
   const dir = itemDir(id);
   await fsp.mkdir(dir, { recursive: true });
   const dest = path.join(dir, `${name}${ext ? '.' + ext : ''}`);
-  if (opts.buffer) await fsp.writeFile(dest, opts.buffer);
+  if (opts.write) {
+    // 由别人直接写进素材目录（设备上的大视频）；写完才改成正式的名字，失败就把目录清掉
+    try {
+      await opts.write(`${dest}.tmp`);
+      if (destinationRoot !== root) throw Error('素材库已切换');
+      await fsp.rename(`${dest}.tmp`, dest);
+    } catch (e) {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw e;
+    }
+  } else if (opts.buffer) await fsp.writeFile(dest, opts.buffer);
   else await fsp.copyFile(src, dest);
   let liveExt;
   if (opts.liveBuffer) {
@@ -359,7 +369,7 @@ async function addFile(src, opts = {}) {
   }
   const st = await fsp.stat(dest);
   let srcStat = null;
-  if (!opts.buffer) srcStat = await fsp.stat(src).catch(() => null);
+  if (!opts.buffer && !opts.write) srcStat = await fsp.stat(src).catch(() => null);
   const now = Date.now();
   const it = {
     id,
@@ -587,19 +597,34 @@ async function importBuffer(buffer, fileName, opts = {}) {
   return it.id;
 }
 
+async function hashFile(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1 << 20 })) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 async function verifySaved(id, expected) {
   const it = items.get(id);
   if (!it || it.isDeleted) throw Error('已导入的素材发生变化');
   const file = filePath(it);
   const saved = JSON.parse(await fsp.readFile(path.join(itemDir(id), 'metadata.json'), 'utf8'));
   if (saved.id !== id || saved.isDeleted || saved.name !== it.name ||
-      crypto.createHash('sha256').update(await fsp.readFile(file)).digest('hex') !== expected ||
+      (await hashFile(file)) !== expected ||
       items.get(id) !== it || it.isDeleted) throw Error('电脑上的原图或素材信息校验失败');
 }
 
 // live: the Live Photo's MOV bytes (iPhone / iPad by cable), saved next to the photo like an imported pair.
 async function importVerified(buffer, name, folder, expected, live) {
   const it = await addFile(name, { buffer, fileName: name, folders: folder ? [folder] : [], verify: true, liveBuffer: live || null });
+  await verifySaved(it.id, expected);
+  emitItems([it]);
+  return it.id;
+}
+
+// 视频可能有几个 GB：write(file) 直接把内容写到素材目录里，返回应有的 SHA-256
+async function importStreamed(name, folder, write) {
+  let expected;
+  const it = await addFile(name, { fileName: name, folders: folder ? [folder] : [], verify: true, write: async (file) => (expected = await write(file)) });
   await verifySaved(it.id, expected);
   emitItems([it]);
   return it.id;
@@ -907,6 +932,7 @@ module.exports = {
   importPaths,
   importBuffer,
   importVerified,
+  importStreamed,
   verifySaved,
   hasFolder: id => !!findFolder(id),
   update,
