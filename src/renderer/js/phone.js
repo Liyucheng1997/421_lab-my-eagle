@@ -11,6 +11,7 @@ import { openRecall, openDraw, isRecallOpen } from './recall.js';
 
 const CAMERA = '\u0001camera'; // 相册下拉框里“相机相册”这一项的值，不会和真相册重名
 const VIDEO = '\u0001video'; // “视频”这一项
+const PICK = '\u0001pick', LAST = '\u0001last'; // 保存位置里的“选择文件夹”和“上次的文件夹”
 const HEAD = 44; // 日期标题的高度
 
 const error = e => toast(cleanErr(e), 'error', 4800);
@@ -51,7 +52,7 @@ export function initPhone(app, kind = 'phone') {
         <button class="btn btn-danger" data-action="trash">从手机删除</button>
       </div>
       <div class="ph-main"><div class="ph-scroll"><div class="ph-sticky"></div><div class="ph-cards"></div><div class="ph-empty"></div></div></div>
-      <div class="ph-foot"><span></span><i></i><span>双击预览 · 拖到左侧文件夹以复制或移动</span></div>
+      <div class="ph-foot"><span></span><i></i><span>双击预览 · 拖到左侧文件夹，或直接拖到电脑的文件夹里</span></div>
     </div>
   </section>`);
   app.appendChild(panel);
@@ -345,7 +346,14 @@ export function initPhone(app, kind = 'phone') {
     node.ondragstart = e => {
       if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); controls(); }
       e.dataTransfer.setData('application/x-magpie-phone', 'selection');
-      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.effectAllowed = 'copy';
+      // 拖到资源管理器或桌面：松手后系统才来要内容，由主进程现读（device-files.js）。这种方式一次只能给一个文件
+      if (selection.size === 1) e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + item.name.replace(/:/g, '_') + ':magpie-device://' + kind + '/' + encodeURIComponent(item.id));
+    };
+    node.ondragend = e => { // 拖了多项到窗口外面：选个文件夹一起存
+      const x = e.screenX - window.screenX, y = e.screenY - window.screenY;
+      const outside = x < 0 || y < 0 || x > window.outerWidth || y > window.outerHeight;
+      if (outside && selection.size > 1 && e.dataTransfer.dropEffect === 'none') saveOutside();
     };
     return node;
   }
@@ -444,15 +452,39 @@ export function initPhone(app, kind = 'phone') {
       },
     });
   }
+  const pickDir = () => window.mag.pickFolder('把照片和视频存到…', localStorage.getItem('magpie-phone-dir'));
+  async function run(op, ids, what, dest) {
+    if (busy) return;
+    busy = true;
+    controls();
+    try {
+      await api.transfer({ ids, ...dest, mode: op });
+      if (dest.dir) localStorage.setItem('magpie-phone-dir', dest.dir);
+      selection.clear();
+      toast(({ copy: '已复制 ', move: '已移动 ', trash: usb ? '已从设备删除 ' : status.permanent ? '已从手机删除 ' : '已移入手机回收站 ' })[op] + what + (dest.dir ? ' 到 ' + dest.dir : ''), 'success');
+    } catch (e) { error(e); }
+    finally { busy = false; controls(); }
+  }
+  const describe = ids => amount(ids.map(id => byId.get(id)).filter(Boolean));
+  async function saveOutside() {
+    const ids = [...selection], gen = generation;
+    if (busy || !status.connected) return;
+    if (ids.length > 1000) return toast('请每次选择不超过 1000 项');
+    const what = describe(ids), dir = await pickDir();
+    if (dir && gen === generation) run('copy', ids, what, { dir });
+  }
   function choose(mode, target) {
     if (busy || !selection.size || !status.connected) return;
-    const what = amount([...selection].map(id => byId.get(id)).filter(Boolean));
+    const what = describe([...selection]);
     const ids = [...selection], gen = generation, root = state.meta.root;
     if (ids.length > 1000) return toast('请每次选择不超过 1000 项');
     const body = h('<div class="ph-confirm"><select aria-label="保存位置"></select><p></p></div>');
     const folder = body.querySelector('select');
     folder.add(new Option('素材库 · 未分类', ''));
     for (const id of state.folderMap.keys()) folder.add(new Option(folderPath(id), id));
+    const last = localStorage.getItem('magpie-phone-dir');
+    if (last) folder.add(new Option('电脑 · ' + last, LAST));
+    folder.add(new Option('电脑上的其他文件夹…', PICK));
     folder.value = target || '';
     folder.hidden = mode === 'trash';
     const gone = status.permanent ? '永久删除（这台手机没有系统回收站，无法恢复）' : '移入系统回收站';
@@ -466,21 +498,18 @@ export function initPhone(app, kind = 'phone') {
     const footer = [];
     for (const op of mode ? [mode] : ['copy', 'move']) {
       const button = h('<button class="btn"></button>');
-      button.textContent = { copy: '复制到素材库', move: '移动到素材库', trash: usb ? '从设备删除' : status.permanent ? '请求手机永久删除' : '请求手机删除' }[op];
+      const label = () => (button.textContent = { copy: '复制到', move: '移动到', trash: '' }[op] + (folder.value === PICK || folder.value === LAST ? '文件夹' : '素材库'));
+      if (op !== 'trash') { label(); folder.addEventListener('change', label); }
+      else button.textContent = { trash: usb ? '从设备删除' : status.permanent ? '请求手机永久删除' : '请求手机删除' }[op];
       button.classList.add(op === 'copy' ? 'btn-primary' : 'btn-danger');
       button.disabled = op !== 'copy' && !status.canTrash;
       button.onclick = async () => {
         if (gen !== generation || root !== state.meta.root) return dialog.close();
-        const dest = folder.value;
+        let dir = folder.value === LAST ? last : '';
+        if (folder.value === PICK && !(dir = await pickDir())) return;
+        if (gen !== generation || root !== state.meta.root) return dialog.close();
         dialog.close();
-        busy = true;
-        controls();
-        try {
-          await api.transfer({ ids, folder: dest, mode: op });
-          selection.clear();
-          toast(({ copy: '已复制 ', move: '已移动 ', trash: usb ? '已从设备删除 ' : status.permanent ? '已从手机删除 ' : '已移入手机回收站 ' })[op] + what, 'success');
-        } catch (e) { error(e); }
-        finally { busy = false; controls(); }
+        run(op, ids, what, dir ? { dir } : { folder: folder.value });
       };
       footer.push(button);
     }

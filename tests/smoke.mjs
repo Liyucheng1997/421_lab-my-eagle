@@ -228,6 +228,11 @@ try {
     const original = fs.readFileSync(path.join(device, 'IMG_0003.MOV'));
     assert(fs.readFileSync(lib.find((i) => i.name === 'IMG_0003').filePath).equals(original), '视频内容不对');
     assert(fs.readFileSync(fileURLToPath(await js(`mag.usb.video(${JSON.stringify(clip.id)})`))).equals(original), '播放用的视频内容不对');
+    const out = path.join(tmp, '输出');
+    fs.mkdirSync(out);
+    await js(`mag.usb.transfer({ ids: ${JSON.stringify([live.id, clip.id])}, dir: ${JSON.stringify(out)}, mode: 'copy' })`); // 电脑上任意一个文件夹
+    assert.deepEqual(fs.readdirSync(out).sort(), ['IMG_0001.HEIC', 'IMG_0001.MOV', 'IMG_0003.MOV']);
+    assert(fs.readFileSync(path.join(out, 'IMG_0003.MOV')).equals(original));
     await js(`mag.usb.transfer({ ids: [${JSON.stringify(live.id)}], mode: 'trash' })`);
     assert.deepEqual(fs.readdirSync(device).sort(), ['IMG_0002.PNG', 'IMG_0003.MOV']); // 实况照片的视频一起删
     await sleep(500);

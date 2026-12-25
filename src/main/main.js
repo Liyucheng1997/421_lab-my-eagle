@@ -14,6 +14,7 @@ const isMac = process.platform === 'darwin';
 const isDev = process.argv.includes('--dev');
 // 测试用：MAGPIE_USER_DATA 指定一个独立的配置目录，不碰正在用的那份
 if (process.env.MAGPIE_USER_DATA) app.setPath('userData', process.env.MAGPIE_USER_DATA);
+require('./device-files').declare();
 let win = null;
 let forceClose = false;
 
@@ -226,6 +227,10 @@ function register() {
   ai.register(ipcMain);
 
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, packaged: app.isPackaged, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
+  ipcMain.handle('app:pickFolder', async (_e, title, from) => {
+    const r = await dialog.showOpenDialog(win, { title, defaultPath: from || undefined, properties: ['openDirectory', 'createDirectory'], buttonLabel: '保存到这里' });
+    return r.canceled ? null : r.filePaths[0] || null;
+  });
   ipcMain.handle('settings:get', () => settings.get());
   ipcMain.handle('settings:set', (_e, patch) => {
     const s = settings.set(patch);

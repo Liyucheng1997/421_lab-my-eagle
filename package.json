@@ -13,7 +13,7 @@
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/phone.test.js tests/usb.test.js tests/moments.test.js",
+    "test": "node --test tests/phone.test.js tests/usb.test.js tests/folder.test.js tests/moments.test.js",
     "dev": "electron . --dev",
     "icon": "electron scripts/make-icon.js",
     "build:usb": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-usb.ps1",

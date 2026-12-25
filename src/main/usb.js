@@ -55,6 +55,7 @@ function register({ app, ipcMain, library, send }) {
     : path.join(__dirname, '..', '..', 'usb', 'bin', helper);
   const phone = new UsbPhone(library, (ev, data) => send(ev.replace(/^phone:/, 'usb:'), data), require('./heic'), path.join(app.getPath('userData'), 'usb-videos'));
   phone.cleanUp();
+  require('./device-files').serve('usb', phone);
   const cache = path.join(app.getPath('userData'), 'usb-cache'); // what each device's photos are, to reconnect fast
   let child = null, timer = null, quitting = false;
   function run() {

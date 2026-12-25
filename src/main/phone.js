@@ -3,7 +3,9 @@ const tls = require('node:tls');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
+const { FolderStore } = require('./folder-store');
 const { randomBytes, X509Certificate, createHash } = require('node:crypto');
 const QRCode = require('qrcode');
 const selfsigned = require('selfsigned');
@@ -320,9 +322,9 @@ class Phone {
     } finally { await out.close(); }
     return { sha256: sum.digest('hex') };
   }
-  async importVideo(item, folder, onPercent) {
+  async importVideo(lib, item, folder, onPercent) {
     let sha256;
-    const local = await this.library.importStreamed(item.name, folder, async file => {
+    const local = await lib.importStreamed(item.name, folder, async file => {
       ({ sha256 } = await this.save(item, file, onPercent));
       return sha256;
     });
@@ -365,13 +367,35 @@ class Phone {
     this.watched.delete(id); // watching it again starts afresh
     for (const [req, p] of this.pending) if (p.op === 'save' && p.path === clip.file) this.tell({ op: 'cancel', req });
   }
+  // The verified original for a drag out of the window: { body, size }.
+  async openFile(id) {
+    const item = this.photos.get(id);
+    if (!item) throw Error('照片已变动，请刷新');
+    const say = text => { if (!this.busy) this.send('phone:progress', text); };
+    try {
+      say('正在读取 ' + item.name);
+      if (!isVideo(item.name)) {
+        const { bytes, sha256 } = await this.request('original', { id });
+        if (!bytes || bytes.length !== item.size || hash(bytes) !== sha256) throw Error('原图传输校验失败');
+        return { body: bytes, size: bytes.length };
+      }
+      const file = path.join(this.clips, `${++this.clip}.drag`);
+      const drop = () => fs.rm(file, { force: true, maxRetries: 5, retryDelay: 400 }, () => {});
+      try {
+        await fs.promises.mkdir(this.clips, { recursive: true });
+        await this.save(item, file, percent => say('正在读取 ' + item.name + ' · ' + percent + '%'));
+        return { body: Readable.toWeb(fs.createReadStream(file).on('close', drop)), size: item.size };
+      } catch (e) { drop(); throw e; }
+    } finally { say(''); }
+  }
   cleanUp() { try { fs.rmSync(this.clips, { recursive: true, force: true }); } catch {} } // a file may still be in use: next start gets it
-  async transfer({ ids, folder, mode }) {
+  // Into the library's `folder`, or into `dir`, any folder on this computer.
+  async transfer({ ids, folder, dir, mode }) {
     if (this.busy || !this.peer) throw Error('手机离线或有任务正在进行');
     if (!['copy','move','trash'].includes(mode) || !Array.isArray(ids) || !ids.length ||
         ids.length > 1000 || new Set(ids).size !== ids.length) throw Error('请每次选择 1 至 1000 张照片');
     if (mode !== 'copy' && !this.canTrash) throw Error('此设备不支持移入回收站');
-    const peer = this.peer, lib = this.library, root = lib.current();
+    const peer = this.peer, lib = dir && mode !== 'trash' ? new FolderStore(dir) : this.library, root = lib.current();
     const check = () => {
       if (peer !== this.peer || !root || root !== lib.current()) throw Error('设备或素材库已切换');
       if (folder && !lib.hasFolder(folder)) throw Error('目标文件夹不存在');
@@ -388,7 +412,7 @@ class Phone {
         if (mode !== 'trash' && isVideo(item.name)) {
           const at = '正在保存 ' + (copied + 1) + ' / ' + ids.length;
           this.send('phone:progress', at);
-          Object.assign(record, await this.importVideo(item, folder, percent => this.send('phone:progress', at + ' · 视频 ' + percent + '%')));
+          Object.assign(record, await this.importVideo(lib, item, folder, percent => this.send('phone:progress', at + ' · 视频 ' + percent + '%')));
           copied++;
         } else if (mode !== 'trash') {
           if (!formats.test(item.name) || item.size < 1 || item.size > MAX_IMAGE) throw Error('仅支持 128 MiB 以内的常用图片格式');
@@ -403,11 +427,11 @@ class Phone {
             if (!video.bytes || video.bytes.length !== item.live || hash(video.bytes) !== video.sha256) throw Error('实况视频传输校验失败');
             live = video.bytes;
           }
-          const local = await lib.importVerified(bytes, item.name, folder, sha256, live);
+          record.local = await lib.importVerified(bytes, item.name, folder, sha256, live);
           copied++;
           record.sha256 = sha256;
-          record.local = local;
         }
+        if (record.local) await lib.stamp?.(record.local, item.time || item.saved);
         records.push(record);
       }
       if (mode !== 'copy') {
@@ -449,6 +473,7 @@ function register({ app, ipcMain, safeStorage, library, send }) {
     }
   }, path.join(app.getPath('userData'), 'phone-videos'));
   phone.cleanUp();
+  require('./device-files').serve('phone', phone);
   phone.heic = require('./heic');
   const ready = (async () => {
     if (!fs.existsSync(file)) return;

@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('mag', {
     pathForFile: (file) => webUtils.getPathForFile(file),
     onNav: on('app:nav'),
   },
+  // 选一个文件夹，返回路径；取消返回 null
+  pickFolder: (title, from) => invoke('app:pickFolder', title, from),
   settings: {
     get: () => invoke('settings:get'),
     set: (patch) => invoke('settings:set', patch),
