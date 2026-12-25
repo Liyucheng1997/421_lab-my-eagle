@@ -1,15 +1,19 @@
 // Magpie Link v1. The phone initiates TLS and pins the DER certificate from the QR.
 const tls = require('node:tls');
 const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { randomBytes, X509Certificate, createHash } = require('node:crypto');
 const QRCode = require('qrcode');
 const selfsigned = require('selfsigned');
 
 const secret = () => randomBytes(32).toString('base64url');
 const hash = data => createHash('sha256').update(data).digest('hex');
+const CHUNK = 4 * 1024 * 1024; // how much of a video a phone sends at a time
 const MAX_IMAGE = 128 * 1024 * 1024;
 const formats = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|dng|tiff?)$/i;
-const isVideo = name => /\.(mov|mp4|m4v)$/i.test(name);
+const isVideo = name => /\.(mov|mp4|m4v|3gp|mkv|webm)$/i.test(name);
 const viewable = /\.(jpe?g|png|gif|webp|avif|bmp|hei[cf])$/i; // what the viewer can show once HEIC is decoded
 // Hyper-V/WSL/VM switches only exist inside this PC; a phone on Wi-Fi can never reach them.
 const hostOnly = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|vboxnet|Docker|Loopback/i;
@@ -66,10 +70,13 @@ async function readFrames(socket, receive) {
 }
 
 class Phone {
-  constructor(library, send, storage) {
+  constructor(library, send, storage, clips) {
     this.library = library;
     this.send = send;
     this.storage = storage;
+    this.clips = clips; // folder for videos being watched; emptied when the device goes away
+    this.watched = new Map(); // id -> { url: Promise, file }
+    this.clip = 0;
     this.pending = new Map();
     this.busy = false;
     this.seq = 0;
@@ -78,7 +85,7 @@ class Phone {
   }
   status() {
     return { connected: !!this.peer, name: this.name, platform: this.platform, host: this.host,
-      remembered: !!this.key, canTrash: !!this.canTrash, permanent: !!this.permanent, limited: !!this.limited };
+      remembered: !!this.key, canTrash: !!this.canTrash, canVideo: !!this.canVideo, permanent: !!this.permanent, limited: !!this.limited };
   }
   notify() { this.send('phone:status', this.status()); }
   async start(host, saved) {
@@ -124,6 +131,7 @@ class Phone {
     this.peer?.destroy();
     this.peer = null;
     this.photos.clear();
+    for (const id of [...this.watched.keys()]) this.dropClip(id);
     this.incoming = null;
     this.listing = this.again = false;
     for (const { reject } of this.pending.values()) reject(Error('手机已断开，请核对手机上的操作结果'));
@@ -158,6 +166,7 @@ class Phone {
         this.platform = m.platform === 'ios' ? 'ios' : 'android';
         this.canTrash = m.trash === true;
         this.permanent = m.permanent === true;
+        this.canVideo = m.video === true || m.usb === true;
         this.name = String(m.name || this.platform).slice(0, 60);
         if (fresh) this.storage?.save({ ...this.credentials, key: this.key, name: this.name });
         socket.paired = true;
@@ -171,7 +180,7 @@ class Phone {
           if (Date.now() - socket.seen > 45000 && !this.pending.size) return socket.destroy();
           write(socket, { op: 'ping' });
         }, 15000);
-        write(socket, { op: 'welcome', key: this.key, name: os.hostname() });
+        write(socket, { op: 'welcome', key: this.key, name: os.hostname(), video: true });
         this.notify();
         this.refresh();
         return;
@@ -290,8 +299,73 @@ class Phone {
     if (!bytes) throw Error('无法预览');
     return bytes;
   }
-  // Videos go straight to disk, which only the cable helper can do (see UsbPhone).
-  async importVideo() { throw Error('暂不支持导入这台手机上的视频'); }
+  // Videos go straight to disk, whatever their size. A phone sends them piece by piece, so previews get
+  // their turn in between; the cable helper writes the file itself (see UsbPhone). Resolves to { sha256 }.
+  async save(item, file, onPercent, clip) {
+    const sum = createHash('sha256');
+    const out = await fs.promises.open(file, 'w');
+    let shown = -1;
+    try {
+      for (let at = 0; at < item.size;) {
+        if (clip?.cancelled) throw Error('已取消');
+        const length = Math.min(CHUNK, item.size - at);
+        const { bytes, sha256 } = await this.request('chunk', { id: item.id, at, length });
+        if (!bytes || bytes.length !== length || hash(bytes) !== sha256) throw Error('视频传输校验失败');
+        await out.appendFile(bytes);
+        sum.update(bytes);
+        at += length;
+        const percent = Math.min(99, Math.floor(at / item.size * 100));
+        if (percent !== shown) onPercent?.(shown = percent);
+      }
+    } finally { await out.close(); }
+    return { sha256: sum.digest('hex') };
+  }
+  async importVideo(item, folder, onPercent) {
+    let sha256;
+    const local = await this.library.importStreamed(item.name, folder, async file => {
+      ({ sha256 } = await this.save(item, file, onPercent));
+      return sha256;
+    });
+    return { local, sha256 };
+  }
+  // To watch a video it is copied off the device first (many videos keep their index at the end).
+  // Resolves to a file: URL; the last few are kept for going back and forth.
+  video(id) {
+    const item = this.photos.get(id);
+    if (!item || !isVideo(item.name)) return Promise.reject(Error('视频已变动，请刷新'));
+    if (this.watched.has(id)) return this.watched.get(id).url;
+    const file = path.join(this.clips, `${++this.clip}${path.extname(item.name).toLowerCase()}`);
+    const clip = { file };
+    const url = clip.url = (async () => {
+      await fs.promises.mkdir(this.clips, { recursive: true });
+      if (clip.cancelled) throw Error('已取消');
+      await this.save(item, file, percent => this.send('phone:video', { id, percent }), clip);
+      clip.ready = true;
+      return pathToFileURL(file).href;
+    })();
+    this.watched.set(id, clip);
+    url.catch(() => this.dropClip(id, clip));
+    for (const old of this.watched.keys()) {
+      if (this.watched.size <= 3) break;
+      if (old !== id) this.dropClip(old);
+    }
+    return url;
+  }
+  dropClip(id, clip = this.watched.get(id)) {
+    if (!clip) return;
+    if (this.watched.get(id) === clip) this.watched.delete(id);
+    fs.rm(clip.file, { force: true, maxRetries: 5, retryDelay: 400 }, () => {}); // may still be open in the player
+  }
+  // The viewer moved on before the video arrived.
+  cancelVideo(id) {
+    const clip = this.watched.get(id);
+    if (!clip) return;
+    if (clip.ready) return; // already here: keep it for going back
+    clip.cancelled = true;
+    this.watched.delete(id); // watching it again starts afresh
+    for (const [req, p] of this.pending) if (p.op === 'save' && p.path === clip.file) this.tell({ op: 'cancel', req });
+  }
+  cleanUp() { try { fs.rmSync(this.clips, { recursive: true, force: true }); } catch {} } // a file may still be in use: next start gets it
   async transfer({ ids, folder, mode }) {
     if (this.busy || !this.peer) throw Error('手机离线或有任务正在进行');
     if (!['copy','move','trash'].includes(mode) || !Array.isArray(ids) || !ids.length ||
@@ -359,8 +433,7 @@ class Phone {
 }
 
 function register({ app, ipcMain, safeStorage, library, send }) {
-  const fs = require('node:fs');
-  const file = require('node:path').join(app.getPath('userData'), 'phone.bin');
+  const file = path.join(app.getPath('userData'), 'phone.bin');
   let revision = 0;
   const phone = new Phone(library, send, {
     async save(data) {
@@ -374,7 +447,8 @@ function register({ app, ipcMain, safeStorage, library, send }) {
         send('phone:error', '无法更新本机配对记录，请检查设置目录权限');
       }
     }
-  });
+  }, path.join(app.getPath('userData'), 'phone-videos'));
+  phone.cleanUp();
   phone.heic = require('./heic');
   const ready = (async () => {
     if (!fs.existsSync(file)) return;
@@ -392,11 +466,13 @@ function register({ app, ipcMain, safeStorage, library, send }) {
     refresh: () => phone.refresh(),
     preview: (id, large) => phone.preview(id, large),
     original: id => phone.original(id),
+    video: id => phone.video(id),
+    cancelVideo: id => phone.cancelVideo(id),
     transfer: opts => phone.transfer(opts),
   };
   for (const [action, fn] of Object.entries(handlers)) {
     ipcMain.handle('phone:' + action, async (_, ...args) => { await ready; return fn(...args); });
   }
-  app.on('before-quit', () => phone.stop(false));
+  app.on('before-quit', () => { phone.stop(false); phone.cleanUp(); });
 }
 module.exports = { Phone, isVideo, register };

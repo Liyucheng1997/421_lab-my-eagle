@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const tls = require('node:tls');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 const { once } = require('node:events');
 const { createHash } = require('node:crypto');
 const { Phone } = require('../src/main/phone');
@@ -152,4 +156,39 @@ test('viewer original: verified bytes, HEIC decoded at full size, DNG falls back
   assert.equal(String(await phone.original('c.DNG')), 'preview of c.DNG');
   bad = true;
   await assert.rejects(phone.original('a.JPG'), /校验/);
+});
+
+test('phone videos: fetched piece by piece into a file, cancelled on request, bad pieces rejected', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-phone-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const video = Buffer.alloc(9 * 1024 * 1024 + 5, 'video'); // three pieces
+  const item = { id: 'v', name: 'VID_1.mp4', size: video.length, album: '相机' };
+  const events = [], asked = [];
+  const phone = new Phone({}, (ev, data) => events.push([ev, data]), null, path.join(dir, 'clips'));
+  phone.photos.set(item.id, item);
+  let bad = false;
+  phone.request = async (op, { id, at, length }) => {
+    assert.deepEqual([op, id], ['chunk', 'v']);
+    asked.push(at);
+    const bytes = video.subarray(at, at + length);
+    return { bytes, sha256: bad ? 'nope' : createHash('sha256').update(bytes).digest('hex') };
+  };
+  const file = fileURLToPath(await phone.video('v'));
+  assert(fs.readFileSync(file).equals(video));
+  assert.deepEqual(asked, [0, 4 << 20, 8 << 20]);
+  assert.deepEqual(events.map(([ev, d]) => [ev, d.percent]), [['phone:video', 44], ['phone:video', 88], ['phone:video', 99]]);
+  phone.cancelVideo('v'); // already here: stays for going back
+  assert.equal(fileURLToPath(await phone.video('v')), file);
+
+  const out = path.join(dir, 'saved.mp4');
+  assert.equal((await phone.save(item, out)).sha256, createHash('sha256').update(video).digest('hex'));
+  phone.dropClip('v');
+  asked.length = 0;
+  const real = phone.request;
+  phone.request = async (...args) => { phone.cancelVideo('v'); return real(...args); };
+  await assert.rejects(phone.video('v'), /已取消/);
+  assert.equal(asked.length, 1); // nothing more is read
+  phone.request = real;
+  bad = true;
+  await assert.rejects(phone.video('v'), /校验失败/);
 });

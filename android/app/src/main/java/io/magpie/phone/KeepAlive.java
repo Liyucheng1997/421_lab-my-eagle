@@ -60,7 +60,7 @@ public class KeepAlive extends Service {
         channels(c);
         c.getSystemService(NotificationManager.class).notify(TRASH, new Notification.Builder(c, "trash")
                 .setSmallIcon(android.R.drawable.ic_menu_delete)
-                .setContentTitle("电脑请求删除 " + n + " 张照片")
+                .setContentTitle("电脑请求删除 " + n + " 项照片或视频")
                 .setContentText("点此打开 Magpie 确认，3 分钟内有效")
                 .setCategory(Notification.CATEGORY_CALL)
                 .setAutoCancel(true)

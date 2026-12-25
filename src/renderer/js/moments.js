@@ -27,7 +27,7 @@ export function dayKey(t) {
 export const monthOf = (day) => day.slice(0, 7);
 export const dateOf = (day) => new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +(day.slice(8, 10) || 1));
 
-export const isVideo = (p) => /\.(mov|mp4|m4v)$/i.test(p.name);
+export const isVideo = (p) => /\.(mov|mp4|m4v|3gp|mkv|webm)$/i.test(p.name); // 和 src/main/phone.js 的一致
 
 // 相机拍的还是存下来的。安卓会直接告诉我们（DCIM/Camera）；旧版手机端看相册名。
 // 苹果设备不说，只能推断：IMG_ 开头的 HEIC、DNG、实况照片是相机拍的；JPG 只有在当月没有 HEIC 时才算

@@ -62,7 +62,7 @@ export const bus = createBus();
 // 文件类型
 const TYPES = {
   image: ['jpg', 'jpeg', 'jfif', 'png', 'apng', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico', 'heic', 'heif'],
-  video: ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv'],
+  video: ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv', '3gp'],
   audio: ['mp3', 'wav', 'ogg', 'oga', 'm4a', 'flac', 'aac', 'opus'],
   font: ['ttf', 'otf', 'woff', 'woff2'],
   doc: ['pdf', 'txt', 'md', 'markdown', 'json', 'csv', 'log', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'html', 'htm', 'css', 'js', 'ts', 'py', 'xml', 'yml', 'yaml'],

@@ -189,6 +189,7 @@ export function initPhone(app, kind = 'phone') {
   }
   function controls() {
     el('.ph-foot span').textContent = progress || amount(view) + ' · 已选 ' + fmtNum(selection.size) + ' 项' +
+      (status.connected && !status.canVideo && !usb ? ' · 手机端版本过旧，看不到视频，请更新手机端' : '') +
       (status.connected && !status.canTrash && !usb ? ' · 手机端版本过旧，不能移动和删除，请更新手机端' : '');
     for (const op of ['copy', 'move', 'trash']) {
       const node = action(op);
@@ -415,7 +416,6 @@ export function initPhone(app, kind = 'phone') {
   }
   // 视频先从设备读到本机再播放；percent 随时报告读了多少
   function watch(id, percent) {
-    if (!api.video) return Promise.reject(Error('暂不支持播放这台手机上的视频'));
     const off = api.onVideo(e => e.id === id && percent(e.percent));
     return api.video(id).finally(off);
   }
@@ -434,7 +434,7 @@ export function initPhone(app, kind = 'phone') {
       large: key => large(key),
       full: key => original(key),
       video: (key, percent) => watch(key, percent),
-      leave: key => api.cancelVideo?.(key),
+      leave: key => api.cancelVideo(key),
       onClose: key => {
         if (ids || !byId.has(key)) return;
         selection.clear();
@@ -460,8 +460,8 @@ export function initPhone(app, kind = 'phone') {
     const device = '设备上的原件会被删除，实况照片连同它的视频一起删除，请当作无法恢复。';
     body.querySelector('p').textContent = usb && !status.canTrash ? '复制会保留设备上的原件，实况照片连同视频一起保存。这台设备不支持移动和删除。' : usb ? (mode === 'trash' ? '确认后将从设备上删除所选的 ' + what + '。' + device + '电脑已保存的副本不受影响。' :
       '复制会保留设备上的原件。移动会在全部原件（含实况视频）保存并校验后，从设备上删除。' + device) :
-      mode === 'trash' ? '手机确认后将所选照片' + gone + '。电脑已保存的副本不受影响。' :
-      '复制会保留手机原图。移动会在全部原图保存并校验后，请你在手机上确认' + gone + '。' +
+      mode === 'trash' ? '手机确认后将所选的 ' + what + gone + '。电脑已保存的副本不受影响。' :
+      '复制会保留手机上的原件。移动会在全部原件保存并校验后，请你在手机上确认' + gone + '。' +
       (status.canTrash ? '' : '（当前手机端版本不支持删除，只能复制。）');
     const footer = [];
     for (const op of mode ? [mode] : ['copy', 'move']) {

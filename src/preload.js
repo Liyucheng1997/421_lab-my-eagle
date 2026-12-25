@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('mag', {
     refresh: () => invoke('phone:refresh'),
     preview: (id, large) => invoke('phone:preview', id, large),
     original: id => invoke('phone:original', id),
+    video: id => invoke('phone:video', id), // → file: URL
+    cancelVideo: id => invoke('phone:cancelVideo', id),
+    onVideo: on('phone:video'), // { id, percent } while it is being read
     transfer: opts => invoke('phone:transfer', opts),
     onStatus: on('phone:status'),
     onIndex: on('phone:index'),

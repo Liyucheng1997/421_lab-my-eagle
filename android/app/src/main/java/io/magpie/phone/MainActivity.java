@@ -59,15 +59,15 @@ public class MainActivity extends Activity implements Hub.Screen {
         status.setTypeface(Typeface.DEFAULT_BOLD);
         info = text(layout, "", 16, 0xff65656b, 16);
         info.setMinHeight(dp(108));
-        permission = button(layout, "授权访问照片和原图", true, this::authorize);
+        permission = button(layout, "授权访问照片和视频", true, this::authorize);
         scan = button(layout, "扫码连接", true, this::camera);
         file = button(layout, "从图片识别二维码", false, () ->
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), FILE));
         connect = button(layout, "连接上次的电脑", true, Hub::resume);
         battery = button(layout, "允许息屏后保持连接", false, this::battery);
         forget = button(layout, "断开并忘记电脑", false, Hub::forget);
-        String scope = Gallery.PERMANENT ? "本机系统没有回收站，从电脑删除的照片会永久删除，每次都需在本机确认。" : "删除需在本机确认，照片进入系统回收站。";
-        text(layout, "请连接同一局域网，只扫描自己电脑上的配对码。\n\n连接后电脑可浏览并保存已授权的照片，包括原图中的位置信息。" + scope +
+        String scope = Gallery.PERMANENT ? "本机系统没有回收站，从电脑删除的照片和视频会永久删除，每次都需在本机确认。" : "删除需在本机确认，照片和视频进入系统回收站。";
+        text(layout, "请连接同一局域网，只扫描自己电脑上的配对码。\n\n连接后电脑可浏览并保存已授权的照片和视频，包括原图中的位置信息。" + scope +
                 "\n\n连接后可以息屏或切到其他应用，通知栏会显示连接状态。华为、小米等手机息屏仍会断开时，请点上面的「允许息屏后保持连接」，" +
                 "并在系统设置的应用启动管理（或省电策略）里允许 Magpie 后台活动。", 14, 0xff686870, 26);
         setContentView(scroll);
@@ -79,6 +79,7 @@ public class MainActivity extends Activity implements Hub.Screen {
     private void authorize() {
         ArrayList<String> list = new ArrayList<>();
         list.add(Hub.READ);
+        if (!Hub.READ_VIDEO.equals(Hub.READ)) list.add(Hub.READ_VIDEO);
         if (Build.VERSION.SDK_INT >= 34) list.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
         list.add(LOCATION);
         if (Gallery.PERMANENT) list.add(Hub.WRITE);
@@ -98,8 +99,8 @@ public class MainActivity extends Activity implements Hub.Screen {
         info.setText(Hub.info);
         boolean idle = Hub.link == null, saved = Hub.prefs.contains("data");
         boolean writable = !Gallery.PERMANENT || granted(Hub.WRITE);
-        permission.setVisibility(Hub.limited() || !granted(LOCATION) || !writable ? View.VISIBLE : View.GONE);
-        if (Hub.authorized()) permission.setText(Hub.limited() ? "管理可访问的照片" : !writable ? "授权删除照片" : "授权读取原图位置信息");
+        permission.setVisibility(Hub.limited() || !Hub.videos() || !granted(LOCATION) || !writable ? View.VISIBLE : View.GONE);
+        if (Hub.authorized()) permission.setText(Hub.limited() ? "管理可访问的照片和视频" : !Hub.videos() ? "授权访问视频" : !writable ? "授权删除照片" : "授权读取原图位置信息");
         scan.setVisibility(idle && Hub.authorized() ? View.VISIBLE : View.GONE);
         file.setVisibility(scan.getVisibility());
         connect.setVisibility(idle && Hub.authorized() && saved ? View.VISIBLE : View.GONE);
@@ -141,9 +142,9 @@ public class MainActivity extends Activity implements Hub.Screen {
     private int pendingCount;
     private void askDelete(int n) {
         new AlertDialog.Builder(this)
-                .setTitle("永久删除 " + n + " 张照片？")
-                .setMessage("电脑请求从本机删除这些照片。本机系统没有回收站，删除后无法恢复。\n\n" +
-                        "如果是「移动到电脑」，照片已在电脑上保存并校验。")
+                .setTitle("永久删除 " + n + " 项照片或视频？")
+                .setMessage("电脑请求从本机删除这些照片或视频。本机系统没有回收站，删除后无法恢复。\n\n" +
+                        "如果是「移动到电脑」，它们已在电脑上保存并校验。")
                 .setPositiveButton("删除", (d, w) -> Hub.deletePermanently())
                 .setNegativeButton("取消", (d, w) -> Hub.finishTrash(false, null))
                 .setOnCancelListener(d -> Hub.finishTrash(false, null))

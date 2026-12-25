@@ -18,6 +18,7 @@ final class Hub {
     static final Handler ui = new Handler(Looper.getMainLooper());
     static final ExecutorService events = Executors.newSingleThreadExecutor();
     static final String READ = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE;
+    static final String READ_VIDEO = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_VIDEO : READ;
     static final String WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE;
     private static final long GIVE_UP = 10 * 60 * 1000;
 
@@ -44,17 +45,19 @@ final class Hub {
         if (app != null) return;
         app = context.getApplicationContext();
         prefs = app.getSharedPreferences("computer", Context.MODE_PRIVATE);
-        app.getContentResolver().registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true,
-                new ContentObserver(ui) {
-                    @Override public void onChange(boolean self) {
-                        ui.removeCallbacks(changed);
-                        ui.postDelayed(changed, 650);
-                    }
-                });
+        ContentObserver observer = new ContentObserver(ui) {
+            @Override public void onChange(boolean self) {
+                ui.removeCallbacks(changed);
+                ui.postDelayed(changed, 650);
+            }
+        };
+        app.getContentResolver().registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer);
+        app.getContentResolver().registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer);
     }
 
     static boolean granted(String p) { return app.checkSelfPermission(p) == 0; }
     static boolean limited() { return !granted(READ); }
+    static boolean videos() { return granted(READ_VIDEO); }
     static boolean authorized() {
         return !limited() || (Build.VERSION.SDK_INT >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED));
     }
@@ -121,9 +124,9 @@ final class Hub {
             show("已连接", name + "\n正在读取相册…");
         });
     }
-    static void count(Link source, int total, boolean partial) {
+    static void count(Link source, int images, int videos, boolean partial) {
         ui.post(() -> {
-            if (source == link) show("已连接", "已共享 " + total + " 张照片" + (partial ? " · 部分授权" : "") +
+            if (source == link) show("已连接", "已共享 " + images + " 张照片" + (videos > 0 ? "、" + videos + " 段视频" : "") + (partial ? " · 部分授权" : "") +
                     "\n可以在电脑上浏览和整理了，手机可以息屏。");
         });
     }
@@ -186,12 +189,12 @@ final class Hub {
             String error = null;
             for (Uri uri : uris) {
                 try { done += app.getContentResolver().delete(uri, null, null) > 0 ? 1 : 0; }
-                catch (SecurityException e) { error = "系统不允许 Magpie 删除照片，请在手机端授予存储权限"; break; }
+                catch (SecurityException e) { error = "系统不允许 Magpie 删除，请在手机端授予存储权限"; break; }
                 catch (Exception e) { error = "删除失败：" + e.getMessage(); break; }
             }
             int n = done;
             String reason = n == uris.size() ? null :
-                    (error != null ? error : "部分照片删除失败") + (n > 0 ? "（已删除 " + n + " 张）" : "");
+                    (error != null ? error : "部分文件删除失败") + (n > 0 ? "（已删除 " + n + " 项）" : "");
             ui.post(() -> finishTrash(n == uris.size(), reason));
         });
     }

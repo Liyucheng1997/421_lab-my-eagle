@@ -15,6 +15,8 @@ final class Link extends Thread {
     volatile boolean stopped;
     private DataOutputStream out;
     volatile boolean connected;
+    boolean wantsVideo; // the computer is new enough for videos and progress messages
+    private long lastProgress;
 
     Link(JSONObject pairing) {
         this.pairing = pairing;
@@ -84,7 +86,15 @@ final class Link extends Thread {
         return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
     }
 
-    void count(int total, boolean limited) { Hub.count(this, total, limited); }
+    // Checking originals before a delete can take minutes; this keeps the computer from giving up.
+    void progress(int req) throws Exception {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!wantsVideo || now - lastProgress < 1000) return;
+        lastProgress = now;
+        send(new JSONObject().put("op", "progress").put("req", req).put("done", 0));
+    }
+
+    void count(int images, int videos, boolean limited) { Hub.count(this, images, videos, limited); }
 
     void closeLink() {
         stopped = true;
@@ -103,12 +113,13 @@ final class Link extends Thread {
             out = new DataOutputStream(new BufferedOutputStream(tls.getOutputStream()));
             DataInputStream in = new DataInputStream(new BufferedInputStream(tls.getInputStream()));
             send(new JSONObject().put("op", "hello").put("v", 1).put("platform", "android")
-                    .put("name", Build.MODEL).put("trash", Gallery.CAN_TRASH).put("permanent", Gallery.PERMANENT)
+                    .put("name", Build.MODEL).put("trash", Gallery.CAN_TRASH).put("permanent", Gallery.PERMANENT).put("video", true)
                     .put("token", pairing.optString("token")).put("key", pairing.optString("key")));
             JSONObject welcome = read(in);
             if (!"welcome".equals(welcome.optString("op"))) throw new IOException();
             pairing.remove("token");
             pairing.put("key", welcome.getString("key"));
+            wantsVideo = welcome.optBoolean("video");
             connected = true;
             Hub.online(this, pairing.toString(), welcome.optString("name"));
             tls.setSoTimeout(60000);
@@ -127,7 +138,8 @@ final class Link extends Thread {
                             binary(req, new ByteArrayInputStream(jpeg), jpeg.length, null);
                             break;
                         case "original": gallery.download(this, req, m.getString("id")); break;
-                        case "trash": Hub.trash(this, req, gallery.forTrash(m.getJSONArray("items"))); break;
+                        case "chunk": gallery.chunk(this, req, m.getString("id"), m.getLong("at"), m.getInt("length")); break;
+                        case "trash": Hub.trash(this, req, gallery.forTrash(m.getJSONArray("items"), this, req)); break;
                         default: throw new IOException("不支持此操作");
                     }
                 } catch (Exception e) {
