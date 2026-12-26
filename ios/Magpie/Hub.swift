@@ -73,11 +73,12 @@ import UserNotifications
         saved = nil
         show(.idle, "已忘记这台电脑，下次连接请重新扫码。")
     }
-    // 回到前台：马上重连，不等下一轮
+    // 回到前台：马上重连，不等下一轮；连着的话让电脑重新读一次相册（刚拍的照片、刚改的权限）
     func wake() {
         access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard let saved, authorized, !paused else { return }
         if session == nil || phase == .offline || (phase == .online && (link?.silence ?? 0) > 35) { connect(saved) }
+        else if phase == .online, let link { Task { try? await link.send(["op": "changed"]) } }
     }
 
     private func drop() {
@@ -137,7 +138,7 @@ import UserNotifications
         var pairing = link.pairing
         pairing.token = nil
         pairing.key = key
-        pairing.name = welcome["name"] as? String
+        pairing.name = (welcome["name"] as? String)?.replacingOccurrences(of: ".local", with: "")
         Vault.save(pairing)
         saved = pairing
         show(.online, (pairing.name ?? "电脑") + "\n正在读取相册…")

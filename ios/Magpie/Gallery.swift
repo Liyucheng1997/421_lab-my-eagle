@@ -99,6 +99,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
             fetched = details.fetchResultAfterChanges
             return true
         }
+        NSLog("magpie: photos changed, relevant %d", mine ? 1 : 0)
         if mine { onChange() }
     }
 

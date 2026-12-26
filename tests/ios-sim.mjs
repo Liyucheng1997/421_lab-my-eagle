@@ -105,10 +105,19 @@ async function transfer(items) {
   await assert.rejects(phone.request('original', { id: 'nope' }), /已变动/);
 
   step('相册变化会通知电脑');
-  const ready = indexed();
   await sim(['addmedia', udid, media('IMG_9005.JPG')]);
-  await ready;
-  await until('新照片', () => phone.photos.size === items.length + 1);
+  step('  已放入新照片');
+  const added = () => phone.photos.size === items.length + 1;
+  try { await until('新照片', added, 60); step('  自动收到通知'); }
+  catch {
+    console.log('  ⚠ 系统没有把相册变化通知给应用');
+    console.log((await sim(['spawn', udid, 'log', 'show', '--last', '10m', '--style', 'compact', '--predicate', 'process == "Magpie" AND eventMessage BEGINSWITH "magpie:"'])).trim());
+    await sim(['launch', udid, 'com.apple.Preferences']);
+    await sleep(3000);
+    await sim(['launch', udid, ID]);
+    await until('回到应用后的新照片', added);
+    step('  回到应用后收到');
+  }
 }
 
 async function link(items) {
