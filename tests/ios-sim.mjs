@@ -83,6 +83,10 @@ const phone = new Phone({ current: () => 'test', hasFolder: () => true }, (ev, d
 const launch = env => sim(['launch', '--terminate-running-process', udid, ID], 240, { env: { ...process.env, ...env } });
 const indexed = (seconds = 120) => { const from = events.length; return until('相册索引', () => !phone.listing && events.slice(from).some(([ev]) => ev === 'phone:index'), seconds); };
 
+// 模拟器相册里实际有多少项（直接数数据库），用来分清是素材没放进去，还是应用没看到
+const inLibrary = async () => Number(await run('sqlite3', ['-readonly', '-cmd', '.timeout 5000',
+  path.join(os.homedir(), 'Library/Developer/CoreSimulator/Devices', udid, 'data/Media/PhotoData/Photos.sqlite'), 'SELECT count(*) FROM ZASSET WHERE ZTRASHEDSTATE = 0']));
+
 async function transfer(items) {
   const clip = items.find(i => isVideo(i.name)), stills = items.filter(i => !isVideo(i.name));
   assert(clip?.size > 4 << 20, '没有够大的视频');
@@ -105,8 +109,9 @@ async function transfer(items) {
   await assert.rejects(phone.request('original', { id: 'nope' }), /已变动/);
 
   step('相册变化会通知电脑');
+  const before = await inLibrary();
   await sim(['addmedia', udid, media('IMG_9005.JPG')]);
-  step('  已放入新照片');
+  step(`  已放入新照片，相册 ${before} → ${await inLibrary()} 项`);
   const added = () => phone.photos.size === items.length + 1;
   try { await until('新照片', added, 60); step('  自动收到通知'); }
   catch {
@@ -115,8 +120,15 @@ async function transfer(items) {
     await sim(['launch', udid, 'com.apple.Preferences']);
     await sleep(3000);
     await sim(['launch', udid, ID]);
-    await until('回到应用后的新照片', added);
-    step('  回到应用后收到');
+    try { await until('回到应用后的新照片', added, 40); step('  回到应用后收到'); }
+    catch (e) {
+      console.log(`  相册里 ${await inLibrary()} 项，应用列出 ${phone.photos.size} 项`);
+      const again = indexed();
+      await launch({});
+      await again;
+      console.log(`  重开应用后列出 ${phone.photos.size} 项`);
+      throw e;
+    }
   }
 }
 
