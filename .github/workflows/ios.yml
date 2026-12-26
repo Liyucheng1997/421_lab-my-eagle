@@ -30,7 +30,7 @@ jobs:
   # 三组互不相关，各用一台机器同时跑
   simulator:
     runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +49,7 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       - run: node tests/ios-sim.mjs ${{ matrix.part }}
-        timeout-minutes: 8
+        timeout-minutes: 18
       - uses: actions/upload-artifact@v4
         if: always()
         with:

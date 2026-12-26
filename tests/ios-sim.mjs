@@ -28,44 +28,48 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sha = data => createHash('sha256').update(data).digest('hex');
 const fileSha = file => sha(fs.readFileSync(file));
 // 每条命令都有时限：模拟器偶尔会卡死，宁可报错也别干等。用异步的，电脑这头才能同时应答手机
-const run = async (cmd, args, seconds = 60, opts = {}) => {
+const run = async (cmd, args, seconds = 240, opts = {}) => { // CI 的 Mac 只有 3 个核，刚开机时一条命令也可能要一两分钟
   try { return (await promisify(execFile)(cmd, args, { encoding: 'utf8', timeout: seconds * 1000, killSignal: 'SIGKILL', maxBuffer: 64 << 20, ...opts })).stdout; }
   catch (e) { throw Error(`${[cmd, ...args].join(' ').slice(0, 200)}\n${e.killed ? '超过 ' + seconds + ' 秒' : e.stderr || e.message}`); }
 };
 const sim = (args, seconds, opts) => run('xcrun', ['simctl', ...args], seconds, opts);
-async function until(what, test, seconds = 30) {
+async function until(what, test, seconds = 90) {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(100)) { const v = test(); if (v) return v; }
   throw Error('等不到：' + what);
 }
 
-// 挑一台最新系统的 iPhone
+// 挑一台 iPhone。有 iOS 18 就用它：在 CI 的机器上比 iOS 26 快得多；MAGPIE_IOS=26 可以指定
+const wanted = new RegExp(`iOS-${process.env.MAGPIE_IOS || 18}-`);
 const [runtime, device] = Object.entries(JSON.parse(await sim(['list', 'devices', 'available', '-j'])).devices)
-  .filter(([r]) => /iOS/.test(r)).sort(([a], [b]) => b.localeCompare(a, 'en', { numeric: true }))
+  .filter(([r]) => /iOS/.test(r)).sort(([a], [b]) => wanted.test(b) - wanted.test(a) || b.localeCompare(a, 'en', { numeric: true }))
   .flatMap(([r, list]) => list.filter(d => /^iPhone/.test(d.name)).map(d => [r, d]))[0];
 const udid = device.udid;
-const shot = name => sim(['io', udid, 'screenshot', path.join(shots, name + '.png')], 30);
+const shot = name => sim(['io', udid, 'screenshot', path.join(shots, name + '.png')], 90);
 step(`启动 ${device.name} · ${runtime.split('.').pop()}`);
 const makeMedia = async () => {
   await run('sips', ['-s', 'format', 'jpeg', 'ios/icon.png', '--out', media('IMG_9001.JPG')]);
   if (!parts.includes('transfer')) return;
   await run('sips', ['-s', 'format', 'heic', 'ios/icon.png', '--out', media('IMG_9002.HEIC')]);
   await run('sips', ['-s', 'format', 'jpeg', '-z', '300', '300', 'ios/icon.png', '--out', media('IMG_9005.JPG')]);
-  await run('xcrun', ['swift', 'tests/make-media.swift', ...['IMG_9001.JPG', 'IMG_9003.MOV', 'IMG_9004.JPG', 'IMG_9004.MOV'].map(media)], 120);
+  await run('xcrun', ['swiftc', '-O', '-parse-as-library', 'tests/make-media.swift', '-o', media('make-media')]);
+  await run(media('make-media'), [...['IMG_9001.JPG', 'IMG_9003.MOV', 'IMG_9004.JPG', 'IMG_9004.MOV'].map(media)]);
 };
-await Promise.all([makeMedia(), sim(['bootstatus', udid, '-b'], 300)]);
+await makeMedia(); // 不和启动模拟器抢 CPU
+step('素材好了，等模拟器启动');
+await sim(['bootstatus', udid, '-b'], 400);
 step('装应用、放素材');
-await sim(['install', udid, app], 120);
+await sim(['install', udid, app]);
 await sim(['privacy', udid, 'grant', 'photos', ID]);
-await sim(['addmedia', udid, ...['IMG_9001.JPG', 'IMG_9002.HEIC', 'IMG_9003.MOV'].map(media).filter(f => fs.existsSync(f))], 90);
-if (parts.includes('transfer')) await sim(['addmedia', udid, media('IMG_9004.JPG'), media('IMG_9004.MOV')], 90);
+await sim(['addmedia', udid, ...['IMG_9001.JPG', 'IMG_9002.HEIC', 'IMG_9003.MOV'].map(media).filter(f => fs.existsSync(f))]);
+if (parts.includes('transfer')) await sim(['addmedia', udid, media('IMG_9004.JPG'), media('IMG_9004.MOV')]);
 
 const events = [];
 const phone = new Phone({ current: () => 'test', hasFolder: () => true }, (ev, data) => {
   events.push([ev, data]);
   if (ev === 'phone:error') console.log('  手机报错：' + data);
 }, null, media('clips'));
-const launch = env => sim(['launch', '--terminate-running-process', udid, ID], 60, { env: { ...process.env, ...env } });
-const indexed = (seconds = 45) => { const from = events.length; return until('相册索引', () => !phone.listing && events.slice(from).some(([ev]) => ev === 'phone:index'), seconds); };
+const launch = env => sim(['launch', '--terminate-running-process', udid, ID], 240, { env: { ...process.env, ...env } });
+const indexed = (seconds = 120) => { const from = events.length; return until('相册索引', () => !phone.listing && events.slice(from).some(([ev]) => ev === 'phone:index'), seconds); };
 
 async function transfer(items) {
   const clip = items.find(i => isVideo(i.name)), stills = items.filter(i => !isVideo(i.name));
@@ -90,7 +94,7 @@ async function transfer(items) {
 
   step('相册变化会通知电脑');
   const ready = indexed();
-  await sim(['addmedia', udid, media('IMG_9005.JPG')], 90);
+  await sim(['addmedia', udid, media('IMG_9005.JPG')]);
   await ready;
   await until('新照片', () => phone.photos.size === items.length + 1);
 }
@@ -133,7 +137,7 @@ async function trash(items) {
   await assert.rejects(phone.request('trash', { items: [{ id: target.id, sha256: 'bad' }] }), /原图已变化/);
   step('核对通过后弹出系统确认');
   phone.request('trash', { items: [{ id: target.id, sha256: expected }] }).catch(() => {});
-  await sleep(4000);
+  await sleep(8000);
   assert.equal(phone.pending.size, 1, '没有等待确认');
   await shot('删除确认');
 }
@@ -143,7 +147,7 @@ try {
   step('配对和索引');
   await phone.pair('127.0.0.1');
   const code = { magpie: 1, host: '127.0.0.1', port: phone.credentials.port, pin: phone.pin, token: phone.token };
-  const ready = indexed(90);
+  const ready = indexed(240);
   await launch({ SIMCTL_CHILD_MAGPIE_PAIR: JSON.stringify(code) });
   await ready;
   const s = phone.status(), items = [...phone.photos.values()];

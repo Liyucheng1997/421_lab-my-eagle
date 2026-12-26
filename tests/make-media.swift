@@ -1,5 +1,5 @@
 // 测试用：生成一段 MOV，和一对实况照片（JPG 和 MOV 写上同一个编号）。
-//   swift make-media.swift in.jpg clip.mov live.jpg live.mov
+//   swiftc -parse-as-library make-media.swift -o make-media && ./make-media in.jpg clip.mov live.jpg live.mov
 import AVFoundation
 import ImageIO
 
@@ -66,9 +66,13 @@ func movie(_ url: URL, frames: Int, id: String?) async throws {
     precondition(writer.status == .completed, "\(String(describing: writer.error))")
 }
 
-let id = UUID().uuidString
-try await movie(args[1], frames: 90, id: nil)
-try await movie(args[3], frames: 45, id: id)
-let target = CGImageDestinationCreateWithURL(args[2] as CFURL, "public.jpeg" as CFString, 1, nil)!
-CGImageDestinationAddImageFromSource(target, source, 0, [kCGImagePropertyMakerAppleDictionary: ["17": id]] as CFDictionary)
-precondition(CGImageDestinationFinalize(target))
+@main enum Make {
+    static func main() async throws {
+        let id = UUID().uuidString
+        try await movie(args[1], frames: 90, id: nil)
+        try await movie(args[3], frames: 45, id: id)
+        let target = CGImageDestinationCreateWithURL(args[2] as CFURL, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImageFromSource(target, source, 0, [kCGImagePropertyMakerAppleDictionary: ["17": id]] as CFDictionary)
+        precondition(CGImageDestinationFinalize(target))
+    }
+}
