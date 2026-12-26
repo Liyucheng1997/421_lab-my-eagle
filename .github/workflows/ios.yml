@@ -20,42 +20,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/build-ios.sh
-      - run: bash scripts/build-ios.sh simulator
       - uses: actions/upload-artifact@v4
         with:
           name: magpie-ios
           path: dist/*.ipa
           if-no-files-found: error
           compression-level: 0
-      - run: tar -C dist -cf simulator.tar ios-simulator
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-simulator
-          path: simulator.tar
-          retention-days: 3
 
+  # 三组互不相关，各用一台机器同时跑
   simulator:
-    needs: build
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [transfer, link, trash]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - name: 编译，同时装依赖
+        run: |
+          npm ci & deps=$!
+          bash scripts/build-ios.sh simulator
+          wait $deps
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-      - uses: actions/download-artifact@v4
-        with:
-          name: ios-simulator
-      - run: mkdir -p dist && tar -C dist -xf simulator.tar
-      - run: node tests/ios-sim.mjs
+      - run: node tests/ios-sim.mjs ${{ matrix.part }}
+        timeout-minutes: 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-ios
+          name: smoke-ios-${{ matrix.part }}
           path: smoke/ios/
 
   publish:

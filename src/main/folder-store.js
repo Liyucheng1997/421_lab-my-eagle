@@ -61,7 +61,8 @@ class FolderStore {
     if ((await hashFile(file).catch(() => '')) !== expected) throw Error('电脑上的文件校验失败');
   }
   // 文件时间用拍摄时间，按日期排序才对
-  async stamp(file, ms) {
+  async stamp(file, time, saved) {
+    const ms = time || saved;
     if (ms > 0) await fsp.utimes(file, new Date(ms), new Date(ms)).catch(() => {});
   }
 }
