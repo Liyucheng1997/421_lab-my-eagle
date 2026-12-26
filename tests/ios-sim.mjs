@@ -113,23 +113,18 @@ async function transfer(items) {
   await sim(['addmedia', udid, media('IMG_9005.JPG')]);
   step(`  已放入新照片，相册 ${before} → ${await inLibrary()} 项`);
   const added = () => phone.photos.size === items.length + 1;
-  try { await until('新照片', added, 60); step('  自动收到通知'); }
+  const notes = async () => console.log((await sim(['spawn', udid, 'log', 'show', '--last', '10m', '--style', 'compact', '--predicate', 'process == "Magpie" AND eventMessage CONTAINS "magpie:"'])).trim());
+  try { await until('新照片', added, 45); step('  自动收到通知'); }
   catch {
-    console.log('  ⚠ 系统没有把相册变化通知给应用');
-    console.log((await sim(['spawn', udid, 'log', 'show', '--last', '10m', '--style', 'compact', '--predicate', 'process == "Magpie" AND eventMessage BEGINSWITH "magpie:"'])).trim());
+    // 模拟器有时不把 addmedia 的变化通知给应用；回到应用时也必须能看到
+    console.log('  ⚠ 应用没有自动收到通知');
     await sim(['launch', udid, 'com.apple.Preferences']);
     await sleep(3000);
     await sim(['launch', udid, ID]);
-    try { await until('回到应用后的新照片', added, 40); step('  回到应用后收到'); }
-    catch (e) {
-      console.log(`  相册里 ${await inLibrary()} 项，应用列出 ${phone.photos.size} 项`);
-      const again = indexed();
-      await launch({});
-      await again;
-      console.log(`  重开应用后列出 ${phone.photos.size} 项`);
-      throw e;
-    }
+    await until('回到应用后的新照片', added, 90).catch(async e => { await notes(); throw e; });
+    step('  回到应用后收到');
   }
+  await notes();
 }
 
 async function link(items) {

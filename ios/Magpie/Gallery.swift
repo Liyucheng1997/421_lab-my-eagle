@@ -72,6 +72,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
     private var items: [String: Item] = [:]
     private var fetched: PHFetchResult<PHAsset>?
     private var clips: [(id: String, url: URL)] = [] // 正在一段一段传的视频，最多两个；只在逐个处理的请求里用
+    private var skipped = 0 // 连续几次有照片没准备好
     private let folder: URL
 
     static let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("magpie", isDirectory: true)
@@ -127,11 +128,15 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         let result = PHAsset.fetchAssets(with: options)
         locked { fetched = result }
         let albums = albums()
-        var next: [String: Item] = [:], keys = Set<String>(), page: [[String: Any]] = [], videos = 0
+        var next: [String: Item] = [:], keys = Set<String>(), page: [[String: Any]] = [], videos = 0, missing = 0
+        NSLog("magpie: listing %d assets", result.count)
         for index in 0..<result.count {
             let asset = result.object(at: index)
             let stamp = Gallery.stamp(asset), key = "\(asset.localIdentifier)|\(stamp)", video = asset.mediaType == .video
-            guard let note = await note(asset, key: key), note.size > 0 else { continue }
+            guard let note = await note(asset, key: key) else {
+                missing += 1
+                continue
+            }
             keys.insert(key)
             let id = "\(key)|\(note.size)"
             next[id] = Item(local: asset.localIdentifier, stamp: stamp, key: key, name: note.name, size: note.size, live: note.live, video: video)
@@ -151,6 +156,13 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         if !page.isEmpty { try await link.send(["op": "page", "items": page]) }
         try await link.send(["op": "end"])
         Notes.shared.save(keeping: keys)
+        NSLog("magpie: listed %d, not ready %d", next.count, missing)
+        // 刚拍的照片系统可能还没处理完，这次先跳过，过一会儿让电脑再读一次
+        skipped = missing > 0 ? skipped + 1 : 0
+        if missing > 0 && skipped <= 5 {
+            let again = onChange
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { again() }
+        }
         return (next.count - videos, videos)
     }
     private func note(_ asset: PHAsset, key: String) async -> Notes.Note? {
@@ -158,6 +170,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         guard let parts = autoreleasepool(invoking: { Parts(asset) }) else { return nil }
         var size = declaredSize(parts.main)
         if size <= 0 { size = await measure(parts.main) }
+        guard size > 0 else { return nil } // 不记下来，下次重新看
         var live = parts.live.map(declaredSize)
         if let known = live, known <= 0, let resource = parts.live { live = await measure(resource) }
         if let known = live, known <= 0 || known > fileMax { live = nil }
@@ -166,8 +179,13 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         return note
     }
     private func measure(_ resource: PHAssetResource) async -> Int64 {
-        guard let url = try? await export(resource, size: 0, network: false, progress: {}) else { return 0 }
+        // 一定要限时：系统对没准备好的照片可能一直不回应，不能让一张照片拖住整个相册
+        guard let url = try? await export(resource, size: 0, network: false, seconds: 5, progress: {}) else {
+            NSLog("magpie: size unknown for %@", resource.originalFilename)
+            return 0
+        }
         defer { try? FileManager.default.removeItem(at: url) }
+        NSLog("magpie: measured %@ %lld", resource.originalFilename, Gallery.length(url))
         return Gallery.length(url)
     }
     private static func length(_ url: URL) -> Int64 {
@@ -205,7 +223,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
     }
 
     // 把原件写成临时文件：多大都不占内存，也能从中间读一段
-    private func export(_ resource: PHAssetResource, size: Int64, network: Bool = true, progress: @escaping @Sendable () -> Void) async throws -> URL {
+    private func export(_ resource: PHAssetResource, size: Int64, network: Bool = true, seconds: Double? = nil, progress: @escaping @Sendable () -> Void) async throws -> URL {
         let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
         guard free > size + 200 << 20 else { throw Failure("手机存储空间不足，读不出这个文件") }
         let url = folder.appendingPathComponent(UUID().uuidString)
@@ -215,6 +233,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let once = Once(continuation)
+                if let seconds { DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { once.finish(.failure(Failure("系统没有回应"))) } }
                 PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
                     once.finish(error.map { .failure($0) } ?? .success(()))
                 }
