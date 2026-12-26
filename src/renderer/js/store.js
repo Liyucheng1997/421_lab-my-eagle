@@ -1,5 +1,6 @@
 // 界面状态：素材数据、当前分区、搜索与筛选、排序、选中
 import { bus, kindOf, rgbToLab, labDist } from './util.js';
+import { takenOf, dayKey } from './moments.js';
 
 export const state = {
   meta: null, // { root, name, folders, tagsGroups, starredTags, historyTags }
@@ -12,6 +13,10 @@ export const state = {
   layout: 'masonry',
   size: 220,
   showName: true,
+  calendar: false, // 日历栏开着
+  group: 'day', // 按拍摄日期排序时怎么分组：day / month / none
+  fileDates: false, // 当前分区里，没有拍摄时间的素材用不用文件日期（见 usesFileDates）
+  takenLeft: 0, // 还有多少个文件没读拍摄时间
   view: [],
   selection: new Set(),
   anchor: null,
@@ -24,6 +29,7 @@ export const state = {
 export const SORTS = [
   { key: 'btime', label: '添加日期' },
   { key: 'mtime', label: '修改日期' },
+  { key: 'taken', label: '拍摄日期' },
   { key: 'name', label: '名称' },
   { key: 'size', label: '文件大小' },
   { key: 'dims', label: '尺寸' },
@@ -50,6 +56,7 @@ export function setLibrary(snap) {
   state.items = new Map(snap.items.map((i) => [i.id, i]));
   state.selection.clear();
   state.anchor = null;
+  state.takenLeft = snap.takenLeft || 0;
   state.section = 'all';
   state.search = '';
   state.filters = { color: null, kinds: new Set(), tags: new Set(), rating: 0 };
@@ -75,6 +82,18 @@ export function applyItems({ upsert = [], remove = [] }) {
   }
   bus.emit('items:raw', { upsert, remove });
   scheduleRecompute();
+}
+
+// 主进程读出了一批拍摄时间
+export function applyTaken({ items, left }) {
+  const upsert = [];
+  for (const [id, t] of items) {
+    const it = state.items.get(id);
+    if (it) upsert.push(Object.assign(it, { taken: t, _taken: undefined }));
+  }
+  state.takenLeft = left;
+  bus.emit('items:raw', { upsert, remove: [] }); // 信息面板开着这一项时，补上拍摄日期
+  if (timeline()) scheduleRecompute();
 }
 
 let recomputeTimer = null;
@@ -161,6 +180,43 @@ function matches(it) {
   return true;
 }
 
+// ---------- 时间线 ----------
+export const canTimeline = () => !['random', 'trash', 'tags', 'phone', 'usb'].includes(state.section);
+export const timeline = () => state.sort === 'taken' && canTimeline();
+export const taken = (it) => (it._taken ??= takenOf(it)); // 素材更新时会换成新对象，不会留着旧的
+
+// 没有拍摄时间的素材（AI 图、存下来的图），要不要按文件的修改日期排进日历。
+// 每个分区各记各的；没选过时，几乎都没有拍摄时间的分区（比如 AI 图片）才用，
+// 免得把导出、拷贝的日子当成拍摄日期混进生活照里。
+const FILE_DATES = 'magpie-file-dates';
+const fileDateChoices = () => JSON.parse(localStorage.getItem(FILE_DATES) || '{}');
+function usesFileDates(inSection) {
+  const choice = fileDateChoices()[state.section];
+  if (choice !== undefined) return choice;
+  if (state.takenLeft) return false; // 还没读完，说不准
+  let n = 0;
+  let dated = 0;
+  for (const it of state.items.values()) if (inSection(it)) {
+    n++;
+    if (taken(it).t) dated++;
+  }
+  return dated < n * 0.05;
+}
+
+export function setFileDates(on) {
+  localStorage.setItem(FILE_DATES, JSON.stringify({ ...fileDateChoices(), [state.section]: on }));
+  recompute(true);
+}
+
+function dateItems(list, inSection) {
+  state.fileDates = usesFileDates(inSection);
+  const end = Date.now() + 86400000;
+  for (const it of list) {
+    it.t = taken(it).t || (state.fileDates && it.mtime < end ? it.mtime : 0);
+    it.day = dayKey(it.t);
+  }
+}
+
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 function comparator() {
   const dir = state.order === 'asc' ? 1 : -1;
@@ -172,6 +228,7 @@ function comparator() {
     dims: (i) => (i.width || 0) * (i.height || 0),
     star: (i) => i.star || 0,
   }[key];
+  if (key === 'taken') return (a, b) => !a.t - !b.t || dir * (a.t - b.t) || collator.compare(a.name, b.name); // 没有日期的总在最后
   if (key === 'name') return (a, b) => dir * collator.compare(a.name, b.name);
   if (key === 'ext') return (a, b) => dir * (a.ext.localeCompare(b.ext) || collator.compare(a.name, b.name));
   return (a, b) => dir * (val(a) - val(b)) || (b.btime || 0) - (a.btime || 0);
@@ -187,7 +244,10 @@ export function recompute(force) {
     for (const it of list) if (!state.randomOrder.has(it.id)) state.randomOrder.set(it.id, Math.random());
     list.sort((a, b) => state.randomOrder.get(a.id) - state.randomOrder.get(b.id));
   } else if (state.section === 'trash') list.sort((a, b) => (b.deletedTime || 0) - (a.deletedTime || 0));
-  else list.sort(comparator());
+  else {
+    if (timeline()) dateItems(list, sf);
+    list.sort(comparator());
+  }
   state.view = list;
   // 选中项不在当前视图里了就去掉
   if (state.selection.size) {
@@ -246,9 +306,42 @@ export const hasFilters = () => {
 };
 
 export function setSort(sort, order) {
-  if (sort) state.sort = sort;
+  if (sort) {
+    state.sort = sort;
+    localStorage.removeItem('magpie-sort-before'); // 自己选的排序，关日历时不再换掉
+  }
   if (order) state.order = order;
+  if (state.sort !== 'taken') state.calendar = false; // 日历要靠时间线
   recompute(true);
+  bus.emit('calendar');
+  saveView();
+}
+
+// 日历占着最右边信息面板的位置。打开时换成按拍摄日期排，关掉时换回原来的排序；
+// keepSort：只是把位置让给信息面板，时间线留着，人也停在原来那天
+export function toggleCalendar(on = !state.calendar, { keepSort } = {}) {
+  if (on === state.calendar) return;
+  state.calendar = on;
+  const before = localStorage.getItem('magpie-sort-before');
+  let sorted = true;
+  if (on && state.sort !== 'taken') {
+    localStorage.setItem('magpie-sort-before', JSON.stringify([state.sort, state.order]));
+    Object.assign(state, { sort: 'taken', order: 'desc' });
+  } else if (!on && !keepSort && before) {
+    [state.sort, state.order] = JSON.parse(before);
+    localStorage.removeItem('magpie-sort-before');
+  } else sorted = false;
+  if (sorted) recompute(true);
+  bus.emit('calendar');
+  saveView();
+}
+
+export const calendarOpen = () => state.calendar && timeline();
+
+export function setGroup(group) {
+  state.group = group;
+  bus.emit('group');
+  bus.emit('calendar');
   saveView();
 }
 
@@ -259,7 +352,7 @@ export function setLayout(patch) {
 }
 
 function saveView() {
-  window.mag.settings.set({ view: { layout: state.layout, size: state.size, sort: state.sort, order: state.order, showName: state.showName } });
+  window.mag.settings.set({ view: { layout: state.layout, size: state.size, sort: state.sort, order: state.order, showName: state.showName, calendar: state.calendar, group: state.group } });
 }
 
 export function select(ids, { add = false, anchor } = {}) {

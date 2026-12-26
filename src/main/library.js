@@ -21,6 +21,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { shell } = require('electron');
+const { readTaken, canRead } = require('./taken');
 
 const IGNORE = new Set(['desktop.ini', 'thumbs.db', '.ds_store']);
 const ID_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -109,6 +110,7 @@ function view(it) {
     filePath: filePath(it),
     fileUrl: itemUrl(it, `${it.name}.${it.ext}`),
     thumbUrl: it._thumb ? `${itemUrl(it, `${it.name}_thumbnail.png`)}?v=${v}` : null,
+    taken: taken.get(it.id)?.[1],
     liveUrl: it.liveExt ? itemUrl(it, liveName(it)) : null,
     _thumb: undefined,
   };
@@ -246,6 +248,71 @@ async function saveCache() {
   await writeText(file, text);
 }
 
+// ---------- 拍摄时间 ----------
+// 从原文件里读出来的拍摄时间（见 taken.js），日历和“拍摄日期”排序用。只存在本机、和上面的缓存放在一起，
+// 不写进素材库：几万个 metadata.json 一起变，OneDrive 会重新同步一遍，Eagle 也会当成都改过。
+const taken = new Map(); // 素材ID → [文件大小, 时间文字]；大小变了说明文件换过，重新读
+const takenQueue = new Set();
+const takenSkip = new Set(); // 这次打开期间读不了的（文件还在网盘上、打不开）
+let takenRun = null;
+
+const takenFile = (dir) => cacheFile(dir).replace(/ndjson$/, 'taken.json');
+
+async function loadTaken(dir) {
+  try {
+    const d = JSON.parse(await fsp.readFile(takenFile(dir), 'utf8'));
+    if (d.v === 1) return Object.entries(d.items);
+  } catch {}
+  return [];
+}
+
+async function saveTaken(dir) {
+  if (!cacheDir || dir !== root) return;
+  const out = {};
+  for (const [id, v] of taken) if (items.has(id)) out[id] = v;
+  await fsp.mkdir(path.dirname(takenFile(dir)), { recursive: true });
+  await writeText(takenFile(dir), JSON.stringify({ v: 1, items: out }));
+}
+
+function queueTaken(list) {
+  for (const it of list) if (canRead(it.ext) && taken.get(it.id)?.[0] !== it.size && !takenSkip.has(it.id)) takenQueue.add(it.id);
+  if (takenQueue.size && !takenRun) takenRun = runTaken(root).catch((e) => console.error('read taken', e.message)).finally(() => {
+    takenRun = null;
+    if (root && takenQueue.size) queueTaken([]);
+  });
+}
+
+async function runTaken(dir) {
+  await new Promise((r) => setTimeout(r, 400)); // 先让界面出来；连着导入的也凑成一批
+  let found = [];
+  let sent = Date.now();
+  const send = () => {
+    if (dir === root) emit('lib:taken', { items: found, left: takenQueue.size });
+    found = [];
+    sent = Date.now();
+  };
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    while (dir === root && takenQueue.size) {
+      const id = takenQueue.values().next().value;
+      takenQueue.delete(id);
+      const it = items.get(id);
+      if (!it) continue;
+      const { size } = it;
+      const t = await readTaken(filePath(it), it.ext).catch(() => null);
+      if (dir !== root) return;
+      if (t === null) takenSkip.add(id);
+      else {
+        taken.set(id, [size, t]);
+        if (t) found.push([id, t]);
+      }
+      if (Date.now() - sent > 1500) send();
+    }
+  }));
+  if (dir !== root) return;
+  send();
+  await saveTaken(dir);
+}
+
 function scheduleCache(delay = 5000) {
   if (!cacheDir) return;
   clearTimeout(cacheTimer);
@@ -256,12 +323,13 @@ async function open(dir, onProgress) {
   if (root) await saveCache().catch(() => {});
   if (!isLibrary(dir)) throw new Error('这个文件夹不是素材库（缺少 metadata.json 或 images 目录）');
   const readJson = (name) => fsp.readFile(path.join(dir, name), 'utf8').then(JSON.parse);
-  const [m, t, mt, names, cache] = await Promise.all([
+  const [m, t, mt, names, cache, times] = await Promise.all([
     readJson('metadata.json'),
     readJson('tags.json').catch(() => ({})),
     readJson('mtime.json').catch(() => ({})),
     fsp.readdir(path.join(dir, 'images')),
     loadCache(dir),
+    loadTaken(dir),
   ]);
   clearTimeout(cacheTimer);
   root = dir;
@@ -269,6 +337,8 @@ async function open(dir, onProgress) {
   tagsMeta = { historyTags: [], starredTags: [], ...t };
   items.clear();
   knownMt.clear();
+  clearTaken();
+  for (const [id, v] of times) taken.set(id, v);
   const ids = names.filter((n) => n.endsWith('.info')).map((n) => n.slice(0, -5));
 
   // mtime.json 里的值和缓存时一样 → 直接用缓存；否则读这一个素材的 metadata.json
@@ -296,7 +366,14 @@ async function open(dir, onProgress) {
   }
   // 有新读的、或缓存里有已不存在的素材，就把缓存更新一下
   if (!cache || reloaded || cache.size !== ids.length - stale.length) scheduleCache(3000);
+  queueTaken(items.values());
   return snapshot();
+}
+
+function clearTaken() {
+  taken.clear();
+  takenQueue.clear();
+  takenSkip.clear();
 }
 
 function close() {
@@ -305,10 +382,11 @@ function close() {
   meta = null;
   items.clear();
   knownMt.clear();
+  clearTaken();
 }
 
 function snapshot() {
-  return { meta: publicMeta(), items: [...items.values()].map(view) };
+  return { meta: publicMeta(), items: [...items.values()].map(view), takenLeft: takenQueue.size };
 }
 
 function current() {
@@ -621,6 +699,15 @@ async function importVerified(buffer, name, folder, expected, live) {
   return it.id;
 }
 
+// 从手机存进来的：手机相册记着拍摄时间，文件里不一定有（截图、存下来的图），记进这个素材自己的信息里
+function stamp(id, time) {
+  const it = items.get(id);
+  if (!it || !(time > 0)) return;
+  it.takenAt = Math.round(time);
+  markItem(id);
+  emitItems([it]);
+}
+
 // 视频可能有几个 GB：write(file) 直接把内容写到素材目录里，返回应有的 SHA-256
 async function importStreamed(name, folder, write) {
   let expected;
@@ -633,6 +720,7 @@ async function importStreamed(name, folder, write) {
 // ---------- 修改素材 ----------
 function emitItems(list, removed = []) {
   if (list.length || removed.length) emit('lib:items', { upsert: list.map(view), remove: removed });
+  queueTaken(list);
 }
 
 function rememberTags(tags) {
@@ -933,6 +1021,7 @@ module.exports = {
   importBuffer,
   importVerified,
   importStreamed,
+  stamp,
   verifySaved,
   hasFolder: id => !!findFolder(id),
   update,

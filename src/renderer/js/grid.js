@@ -1,15 +1,20 @@
 // 素材网格：瀑布流 / 自适应 / 网格三种布局，只渲染可见区域，支持框选、多选、拖出到其他软件
-import { h, esc, bus, kindOf, fmtDuration, needsDecode, isMac, modKey, keyLabel } from './util.js';
+import { h, esc, bus, fmtNum, kindOf, fmtDuration, needsDecode, isMac, modKey, keyLabel } from './util.js';
 import { icon, kindIcon } from './icons.js';
-import { state, select, toggleSelect, selectRange, clearSelection, hasFilters, clearFilters } from './store.js';
+import { state, select, toggleSelect, selectRange, clearSelection, hasFilters, clearFilters, timeline } from './store.js';
+import { sections, dayLabel, monthLabel } from './moments.js';
 import { enqueue, needsDerive } from './thumbs.js';
 import { initPeek, hidePeek, liveBadge } from './peek.js';
 
 const GAP = 16;
 const PAD_TOP = 4;
 const PAD_BOTTOM = 32;
-let wrap, canvas, emptyEl;
+const HEAD = 44; // 时间线里日期标题的高度
+let wrap, canvas, emptyEl, sticky;
 let rects = [];
+let blocks = []; // 时间线：一天 / 一个月一段 { key, start, count, top }；不分组时是空的
+const heads = new Map(); // key -> 日期标题
+let held = -1; // 从日历跳过来停在的位置：最后几天滚不到顶，别让“看得见的第一天”把日历又带走
 let width = 0;
 const nodes = new Map(); // id -> { el, sig }
 let opts = {};
@@ -21,25 +26,23 @@ function aspect(it) {
   return 1;
 }
 
-function computeLayout() {
+// 把 list 里 [from, to) 这一段从 top 往下排，位置写进 out，返回这一段的底
+function layoutPart(list, from, to, top, out) {
   const W = width;
-  const list = state.view;
   const cap = capH();
-  const out = new Array(list.length);
-  let total = 0;
-  if (!W || !list.length) return { rects: out, height: 0 };
   if (state.layout === 'grid') {
     const cols = Math.max(1, Math.floor((W + GAP) / (state.size + GAP)));
     const cell = (W - GAP * (cols - 1)) / cols;
-    list.forEach((it, i) => {
-      const c = i % cols;
-      const r = Math.floor(i / cols);
-      out[i] = { x: c * (cell + GAP), y: PAD_TOP + r * (cell + cap + GAP), w: cell, h: cell + cap, th: cell };
-    });
-    total = PAD_TOP + Math.ceil(list.length / cols) * (cell + cap + GAP);
-  } else if (state.layout === 'justified') {
+    for (let i = from; i < to; i++) {
+      const c = (i - from) % cols;
+      const r = Math.floor((i - from) / cols);
+      out[i] = { x: c * (cell + GAP), y: top + r * (cell + cap + GAP), w: cell, h: cell + cap, th: cell };
+    }
+    return top + Math.ceil((to - from) / cols) * (cell + cap + GAP);
+  }
+  if (state.layout === 'justified') {
     const rowH = state.size * 0.8;
-    let y = PAD_TOP;
+    let y = top;
     let row = [];
     let sum = 0;
     const flush = (last) => {
@@ -56,28 +59,92 @@ function computeLayout() {
       row = [];
       sum = 0;
     };
-    list.forEach((it, i) => {
-      const a = Math.min(5, Math.max(0.25, 1 / aspect(it)));
+    for (let i = from; i < to; i++) {
+      const a = Math.min(5, Math.max(0.25, 1 / aspect(list[i])));
       row.push({ i, a });
       sum += a * rowH;
       if (sum + GAP * (row.length - 1) >= W) flush(false);
-    });
+    }
     if (row.length) flush(true);
-    total = y;
-  } else {
-    const cols = Math.max(1, Math.round((W + GAP) / (state.size + GAP)));
-    const colW = (W - GAP * (cols - 1)) / cols;
-    const colH = new Array(cols).fill(PAD_TOP);
-    list.forEach((it, i) => {
-      let c = 0;
-      for (let k = 1; k < cols; k++) if (colH[k] < colH[c] - 1) c = k;
-      const th = colW * Math.min(3, Math.max(0.3, aspect(it)));
-      out[i] = { x: c * (colW + GAP), y: colH[c], w: colW, h: th + cap, th };
-      colH[c] += th + cap + GAP;
-    });
-    total = Math.max(...colH);
+    return y;
   }
-  return { rects: out, height: total };
+  const cols = Math.max(1, Math.round((W + GAP) / (state.size + GAP)));
+  const colW = (W - GAP * (cols - 1)) / cols;
+  const colH = new Array(cols).fill(top);
+  for (let i = from; i < to; i++) {
+    let c = 0;
+    for (let k = 1; k < cols; k++) if (colH[k] < colH[c] - 1) c = k;
+    const th = colW * Math.min(3, Math.max(0.3, aspect(list[i])));
+    out[i] = { x: c * (colW + GAP), y: colH[c], w: colW, h: th + cap, th };
+    colH[c] += th + cap + GAP;
+  }
+  return Math.max(...colH);
+}
+
+function computeLayout() {
+  const list = state.view;
+  const out = new Array(list.length);
+  blocks = [];
+  if (!width || !list.length) return { rects: out, height: 0 };
+  if (!timeline() || state.group === 'none') return { rects: out, height: layoutPart(list, 0, list.length, PAD_TOP, out) };
+  blocks = sections(list, state.group);
+  let y = 0;
+  for (const b of blocks) {
+    b.top = y;
+    y = Math.ceil(layoutPart(list, b.start, b.start + b.count, y + HEAD, out)); // 取整：滚动位置存不下小数，跳过来会差一点，露出前一天的标题
+  }
+  return { rects: out, height: y };
+}
+
+// ---------- 时间线 ----------
+function header(b) {
+  const node = h('<div class="tl-day"><b></b><span></span><button class="btn btn-sm">选择</button></div>');
+  node.querySelector('b').textContent = state.group === 'month' ? monthLabel(b.key) : dayLabel(b.key);
+  node.querySelector('span').textContent = `${fmtNum(b.count)} 项`;
+  node.querySelector('button').onclick = () => select(state.view.slice(b.start, b.start + b.count).map((it) => it.id));
+  return node;
+}
+
+function paintHeads(top, bottom) {
+  const from = wrap.scrollTop;
+  const seen = new Set();
+  let now = null;
+  for (const b of blocks) {
+    if (b.top <= from) now = b;
+    if (b.top + HEAD < top) continue;
+    if (b.top > bottom) break;
+    seen.add(b.key);
+    let node = heads.get(b.key);
+    if (node?.block !== b) { // 重新排过版，张数可能变了
+      node?.remove();
+      node = canvas.appendChild(header(b));
+      node.block = b;
+      node.style.top = `${b.top}px`;
+      heads.set(b.key, node);
+    }
+  }
+  for (const [key, node] of heads) if (!seen.has(key)) {
+    node.remove();
+    heads.delete(key);
+  }
+  // 吸顶：标题滚出去之后，顶上仍看得到现在是哪天
+  if (!now || from <= now.top) sticky.replaceChildren();
+  else if (sticky.firstChild?.block !== now) {
+    const node = header(now);
+    node.block = now;
+    sticky.replaceChildren(node);
+  }
+}
+
+export function jumpToDay(day) {
+  const i = state.view.findIndex((it) => it.day === day);
+  const r = rects[i];
+  if (!r) return;
+  const b = blocks.find((x) => i < x.start + x.count);
+  wrap.scrollTop = !b ? r.y - PAD_TOP : i === b.start ? b.top : r.y - HEAD;
+  held = wrap.scrollTop;
+  paint();
+  canvas.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 240, easing: 'ease-out' });
 }
 
 // ---------- 卡片 ----------
@@ -140,10 +207,13 @@ function paint() {
   const visible = new Set();
   const pending = [];
   const list = state.view;
+  const eye = wrap.scrollTop + (blocks.length ? HEAD : PAD_TOP) + 8;
+  let first = null; // 看得见的第一个
   for (let i = 0; i < list.length; i++) {
     const r = rects[i];
     if (!r || r.y + r.h < top || r.y > bottom) continue;
     const it = list[i];
+    if (!first && r.y + r.th > eye) first = it;
     visible.add(it.id);
     let node = nodes.get(it.id);
     if (!node) {
@@ -162,7 +232,9 @@ function paint() {
       nodes.delete(id);
     }
   }
+  paintHeads(top, bottom);
   if (pending.length) enqueue(pending, true);
+  if (first?.day && held < 0 && timeline()) bus.emit('timeline:at', first.day);
 }
 
 export function relayout(keepScroll = true) {
@@ -208,7 +280,8 @@ export function scrollToId(id) {
   if (!r) return;
   const top = wrap.scrollTop;
   const bottom = top + wrap.clientHeight;
-  if (r.y < top + 8) wrap.scrollTop = r.y - 8;
+  const lead = 8 + (blocks.length ? HEAD : 0); // 让开吸顶的日期
+  if (r.y < top + lead) wrap.scrollTop = r.y - lead;
   else if (r.y + r.h > bottom - 8) wrap.scrollTop = r.y + r.h - wrap.clientHeight + 8;
 }
 
@@ -287,7 +360,7 @@ function setupPointer() {
       else pressId = id; // 已选中：松开时如果没拖动，再只选它
       return;
     }
-    if (e.target.closest('.empty .btns')) return;
+    if (e.target.closest('.empty .btns, .tl-day button')) return;
     // 空白处：框选
     const cr = canvas.getBoundingClientRect();
     const base = modKey(e) || e.shiftKey ? new Set(state.selection) : new Set();
@@ -368,11 +441,15 @@ function setupPointer() {
 
 export function initGrid(container, options) {
   opts = options || {};
-  wrap = h('<div class="grid-wrap" tabindex="0"><div class="grid-canvas"></div><div class="empty hidden"></div></div>');
+  wrap = h('<div class="grid-wrap" tabindex="0"><div class="tl-sticky"></div><div class="grid-canvas"></div><div class="empty hidden"></div></div>');
   container.appendChild(wrap);
   canvas = wrap.querySelector('.grid-canvas');
   emptyEl = wrap.querySelector('.empty');
-  wrap.addEventListener('scroll', schedule, { passive: true });
+  sticky = wrap.querySelector('.tl-sticky');
+  wrap.addEventListener('scroll', () => {
+    if (held >= 0 && Math.abs(wrap.scrollTop - held) > 2) held = -1;
+    schedule();
+  }, { passive: true });
   new ResizeObserver(() => {
     if (canvas.clientWidth !== width) relayout();
   }).observe(wrap);
@@ -395,10 +472,14 @@ export function initGrid(container, options) {
     { passive: false }
   );
   bus.on('view', ({ force } = {}) => {
-    if (force) wrap.scrollTop = 0;
+    if (force) {
+      wrap.scrollTop = 0;
+      held = -1;
+    }
     relayout();
   });
   bus.on('layout', () => relayout());
+  bus.on('group', () => relayout());
   bus.on('selection', refreshSelection);
   return wrap;
 }

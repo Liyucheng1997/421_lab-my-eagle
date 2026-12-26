@@ -1,7 +1,7 @@
 // 顶栏（标题、搜索、筛选、排序、布局、缩略图大小、导入）和筛选条
 import { h, esc, bus, fmtNum, hex, parseHex, KIND_LABEL, keyLabel } from './util.js';
 import { icon, kindIcon } from './icons.js';
-import { state, setSearch, setFilter, clearFilters, hasFilters, setSort, setLayout, SORTS, sectionTitle, allTags, reshuffle } from './store.js';
+import { state, setSearch, setFilter, clearFilters, hasFilters, setSort, setLayout, SORTS, sectionTitle, allTags, reshuffle, setGroup, canTimeline, calendarOpen } from './store.js';
 import { menu, popover } from './ui.js';
 
 let bar, filterbar, searchInput;
@@ -19,6 +19,7 @@ export function initToolbar(container, contentEl, acts) {
     <div class="search no-drag">${icon('search')}<input placeholder="搜索名称、标签、注释" spellcheck="false"><button class="icon-btn clear hidden" title="清除">${icon('x')}</button></div>
     <button class="tb-btn no-drag" data-a="filter" title="筛选">${icon('filter')}</button>
     <button class="tb-btn no-drag" data-a="sort" title="排序">${icon('sort')}</button>
+    <button class="tb-btn no-drag" data-a="calendar" title="日历：按拍摄日期浏览">${icon('calendar')}</button>
     <div class="seg no-drag" data-a="layout">
       <button data-l="masonry" title="瀑布流">${icon('masonry')}</button>
       <button data-l="justified" title="自适应">${icon('justified')}</button>
@@ -71,6 +72,8 @@ export function initToolbar(container, contentEl, acts) {
     renderFilters();
   });
   bar.querySelector('[data-a=sort]').addEventListener('click', (e) => sortMenu(e.currentTarget));
+  bar.querySelector('[data-a=calendar]').addEventListener('click', () => actions.toggleCalendar());
+  bus.on('calendar', renderControls);
   bar.querySelector('[data-a=shuffle]').addEventListener('click', reshuffle);
   bar.querySelectorAll('[data-a=layout] button').forEach((b) => b.addEventListener('click', () => setLayout({ layout: b.dataset.l })));
   const slider = bar.querySelector('.size-slider');
@@ -87,6 +90,7 @@ export function initToolbar(container, contentEl, acts) {
   bus.on('section', () => {
     renderTitle();
     renderFilters();
+    renderControls(); // 有的分区没有日历，右边露出的是信息面板
   });
   bus.on('layout', renderControls);
   bus.on('filters', renderFilters);
@@ -107,14 +111,17 @@ function renderTitle() {
   bar.querySelector('[data-a=shuffle]').classList.toggle('hidden', state.section !== 'random');
   const tagsPage = state.section === 'tags';
   for (const sel of ['[data-a=filter]', '[data-a=sort]', '[data-a=layout]', '.size-slider']) bar.querySelector(sel).classList.toggle('hidden', tagsPage);
+  bar.querySelector('[data-a=calendar]').classList.toggle('hidden', !canTimeline());
 }
 
 function renderControls() {
   bar.querySelectorAll('[data-a=layout] button').forEach((b) => b.classList.toggle('active', b.dataset.l === state.layout));
   bar.querySelector('.size-slider').value = state.size;
   const appEl = document.getElementById('app');
-  bar.querySelector('[data-a=inspector]').classList.toggle('on', !appEl.classList.contains('no-insp') && !appEl.classList.contains('ai-open'));
-  bar.querySelector('[data-a=ai]').classList.toggle('on', appEl.classList.contains('ai-open'));
+  const ai = appEl.classList.contains('ai-open');
+  bar.querySelector('[data-a=calendar]').classList.toggle('on', calendarOpen() && !ai);
+  bar.querySelector('[data-a=inspector]').classList.toggle('on', !appEl.classList.contains('no-insp') && !calendarOpen() && !ai);
+  bar.querySelector('[data-a=ai]').classList.toggle('on', ai);
 }
 
 export const syncInspectorButton = renderControls;
@@ -127,6 +134,7 @@ function sortMenu(anchor) {
       '-',
       { label: '升序', checked: state.order === 'asc', action: () => setSort(null, 'asc') },
       { label: '降序', checked: state.order === 'desc', action: () => setSort(null, 'desc') },
+      ...(state.sort === 'taken' ? ['-', ...[['day', '按天分组'], ['month', '按月分组'], ['none', '不分组']].map(([k, label]) => ({ label, checked: state.group === k, action: () => setGroup(k) }))] : []),
       '-',
       { label: '显示文件名', checked: state.showName, action: () => setLayout({ showName: !state.showName }) },
     ],

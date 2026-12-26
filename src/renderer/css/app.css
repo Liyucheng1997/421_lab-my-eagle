@@ -113,6 +113,20 @@
 /* ---------- 素材网格 ---------- */
 .grid-wrap { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; outline: none; }
 .grid-canvas { position: relative; margin: 0 22px; }
+/* 时间线：日期标题 */
+.tl-day { position: absolute; left: 0; right: 0; height: 44px; display: flex; align-items: center; gap: 10px; }
+.tl-day b { font-size: 15px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+.tl-day span { color: var(--text-3); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tl-day .btn { margin-left: auto; opacity: 0; transition: opacity .15s, background .15s; }
+.tl-day:hover .btn, .tl-day .btn:focus-visible { opacity: 1; }
+.tl-sticky { position: sticky; top: 0; height: 0; margin: 0 22px; z-index: 3; }
+.tl-sticky .tl-day { left: -8px; right: -8px; padding: 0 8px; background: var(--bg); }
+/* 日历：放在检查器的位置，打开时顶掉检查器；里面的内容见 phone.css 的“时光栏” */
+.rail.lib-rail { grid-column: 3; grid-row: 2; width: var(--insp-w); display: flex; margin: 0 12px 12px 0; border: 0; background: var(--panel); border-radius: var(--r-lg); box-shadow: var(--shadow-card); animation: insIn 0.25s var(--ease-out); }
+.lib-rail > .seg { flex: none; }
+.lib-rail > .seg button { flex: 1; }
+.lib-rail .cal { flex: none; }
+#app.with-cal .inspector, #app.ai-open .lib-rail { display: none; }
 .card { position: absolute; top: 0; left: 0; contain: layout style; cursor: default; user-select: none; }
 .card .thumb { position: absolute; left: 0; top: 0; right: 0; border-radius: var(--r-thumb); overflow: hidden; background: var(--fill); box-shadow: 0 1px 3px #2824191a; transition: box-shadow 0.25s var(--ease-out); }
 .card .thumb img, .card .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; }

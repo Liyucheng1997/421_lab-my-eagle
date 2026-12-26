@@ -1,7 +1,7 @@
 // 右侧检查器：单个素材的预览、色板、名称、注释、网址、标签、文件夹、评分、信息；多选时批量编辑
 import { h, esc, bus, fmtSize, fmtDate, fmtDuration, fmtNum, hex, kindOf, needsDecode, isMac, keyLabel } from './util.js';
 import { icon, kindIcon } from './icons.js';
-import { state, selectedItems, setFilter, folderPath, allTags } from './store.js';
+import { state, selectedItems, setFilter, folderPath, allTags, taken } from './store.js';
 import { popover, toast } from './ui.js';
 import { liveBadge, playLiveIn, stopLiveIn } from './peek.js';
 
@@ -81,6 +81,7 @@ function renderSingle(body, it) {
       ${row('文件大小', fmtSize(it.size))}
       ${row('格式', (it.ext || '—').toUpperCase())}
       ${it.liveUrl ? row('实况照片', `含 ${esc(it.liveExt.toUpperCase())} 动态视频`) : ''}
+      ${taken(it).t ? row('拍摄日期', fmtDate(taken(it).t) + (taken(it).from === 'name' ? '（文件名）' : '')) : ''}
       ${row('添加日期', fmtDate(it.btime))}
       ${row('修改日期', fmtDate(it.mtime))}
       ${trash ? row('删除日期', fmtDate(it.deletedTime)) : ''}

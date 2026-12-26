@@ -1,10 +1,11 @@
 // 入口：搭界面、连主进程、快捷键、拖放导入、右键菜单
 import { h, esc, bus, fmtNum, modKey, keyLabel, FILE_MANAGER, SYSTEM_TRASH } from './util.js';
 import { icon } from './icons.js';
-import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath, folderSubtree } from './store.js';
+import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath, folderSubtree, applyTaken, toggleCalendar, calendarOpen } from './store.js';
 import { initSidebar, footer, folderMenu, newFolder } from './sidebar.js';
 import { initToolbar, focusSearch, syncInspectorButton } from './toolbar.js';
 import { initGrid, navigate, cardAt, relayout } from './grid.js';
+import { initCalendar } from './libcal.js';
 import { initInspector, folderPicker } from './inspector.js';
 import { openViewer, isViewerOpen } from './viewer.js';
 import { initTagsPage, showWelcome, openSettings, cleanErr } from './pages.js';
@@ -122,6 +123,11 @@ function toggleInspector(on) {
     toggleAI(false);
     on = true;
   }
+  // 日历占着时也一样，时间线留着
+  if (calendarOpen()) {
+    toggleCalendar(false, { keepSort: true });
+    on = true;
+  }
   const show = on ?? app.classList.contains('no-insp');
   app.classList.toggle('no-insp', !show);
   mag.settings.set({ view: { inspector: show } });
@@ -129,9 +135,16 @@ function toggleInspector(on) {
   setTimeout(relayout, 0);
 }
 
+// 最右边一栏同时只放一样：AI、日历或信息面板
+function calendarButton() {
+  const covered = isAIOpen() && calendarOpen(); // 被 AI 盖着：关掉 AI 就露出来了
+  toggleAI(false);
+  if (!covered) toggleCalendar();
+}
+
 function rename() {
   if (state.selection.size !== 1) return;
-  if (app.classList.contains('no-insp')) toggleInspector(true);
+  if (app.classList.contains('no-insp') || calendarOpen()) toggleInspector(true);
   setTimeout(() => {
     const el = document.querySelector('.inspector .f-name');
     if (el && !el.disabled) {
@@ -246,6 +259,8 @@ function buildUI(settings) {
   state.sort = v.sort || 'btime';
   state.order = v.order || 'desc';
   state.showName = v.showName !== false;
+  state.calendar = !!v.calendar && state.sort === 'taken';
+  state.group = v.group || 'day';
   if (v.sidebarWidth) app.style.setProperty('--side-w', `${v.sidebarWidth}px`);
   if (v.inspector === false) app.classList.add('no-insp');
 
@@ -253,10 +268,11 @@ function buildUI(settings) {
   initPhone(app);
   initPhone(app, 'usb');
   content = h('<main class="content"></main>');
-  initToolbar(app, content, { importMenu, toggleInspector, toggleAI: () => toggleAI() });
+  initToolbar(app, content, { importMenu, toggleInspector, toggleCalendar: calendarButton, toggleAI: () => toggleAI() });
   app.appendChild(content);
   initGrid(content, { onOpen: (id) => openViewer(id), onContext: (e, id) => (id ? itemMenu(e, id) : blankMenu(e)) });
   initTagsPage(content);
+  initCalendar(app);
   initInspector(app, { preview: openViewer, exportItems, deleteItems, openFolder: (id) => setSection(`folder:${id}`), ai: () => toggleAI(true) });
   initAI(app);
   bus.on('ai:toggle-request', () => toggleAI());
@@ -474,6 +490,7 @@ async function boot() {
     enqueue(d.upsert);
   });
   mag.lib.onMeta(setMeta);
+  mag.lib.onTaken(applyTaken);
 
   const loading = h(`<div class="welcome"><div class="drag-strip drag"></div><div class="loading-lib"><div class="spinner"></div><span>正在打开素材库…</span></div></div>`);
   document.body.appendChild(loading);
