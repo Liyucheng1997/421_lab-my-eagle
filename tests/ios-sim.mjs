@@ -114,17 +114,23 @@ async function transfer(items) {
   step(`  已放入新照片，相册 ${before} → ${await inLibrary()} 项`);
   const added = () => phone.photos.size === items.length + 1;
   const notes = async () => console.log((await sim(['spawn', udid, 'log', 'show', '--last', '10m', '--style', 'compact', '--predicate', 'process == "Magpie" AND eventMessage CONTAINS "magpie:"'])).trim());
-  try { await until('新照片', added, 45); step('  自动收到通知'); }
-  catch {
-    // 模拟器有时不把 addmedia 的变化通知给应用；回到应用时也必须能看到
-    console.log('  ⚠ 应用没有自动收到通知');
-    await sim(['launch', udid, 'com.apple.Preferences']);
-    await sleep(3000);
-    await sim(['launch', udid, ID]);
-    await until('回到应用后的新照片', added, 90).catch(async e => { await notes(); throw e; });
-    step('  回到应用后收到');
-  }
-  await notes();
+  try {
+    await until('新照片', added, 90);
+    step('  电脑自动看到了');
+    // 刚放进去、系统还没处理完就让电脑刷新：曾经卡在“正在读取相册…”
+    for (let n = 1; n <= 8; n++) {
+      const file = media(`IMG_91${n}0.JPG`), want = phone.photos.size + 1;
+      await run('sips', ['-s', 'format', 'jpeg', '-z', String(200 + n * 100), '320', 'ios/icon.png', '--out', file]);
+      const adding = sim(['addmedia', udid, file]);
+      phone.refresh();
+      await adding;
+      phone.refresh();
+      await until(`第 ${n} 张新照片`, () => phone.photos.size === want, 90);
+      const { sha256 } = await phone.request('original', { id: [...phone.photos.values()].find(i => i.name === path.basename(file)).id });
+      assert.equal(sha256, fileSha(file));
+    }
+    step('  连放 8 张，每张都马上看到');
+  } finally { await notes(); }
 }
 
 async function link(items) {

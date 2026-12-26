@@ -73,6 +73,8 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
     private var fetched: PHFetchResult<PHAsset>?
     private var clips: [(id: String, url: URL)] = [] // 正在一段一段传的视频，最多两个；只在逐个处理的请求里用
     private var skipped = 0 // 连续几次有照片没准备好
+    private var known: String?
+    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "magpie.gallery", qos: .utility))
     private let folder: URL
 
     static let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("magpie", isDirectory: true)
@@ -83,8 +85,13 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         super.init()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         PHPhotoLibrary.shared().register(self)
+        // 系统的变化通知不一定来，自己也隔一会儿看一眼
+        timer.schedule(deadline: .now() + 20, repeating: 20, leeway: .seconds(3))
+        timer.setEventHandler { [weak self] in self?.look() }
+        timer.resume()
     }
     func close() {
+        timer.cancel()
         PHPhotoLibrary.shared().unregisterChangeObserver(self)
         try? FileManager.default.removeItem(at: folder)
     }
@@ -102,6 +109,23 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         }
         NSLog("magpie: photos changed, relevant %d", mine ? 1 : 0)
         if mine { onChange() }
+    }
+
+    // 总数，加上最近改动的那一张：够看出增删改，又很快
+    private static func summary() -> String {
+        let latest = PHFetchOptions()
+        latest.sortDescriptors = [NSSortDescriptor(key: "modificationDate", ascending: false)]
+        latest.fetchLimit = 1
+        let last = PHAsset.fetchAssets(with: latest).firstObject.map { "\($0.localIdentifier)|\(stamp($0))" }
+        return "\(PHAsset.fetchAssets(with: nil).count)|\(last ?? "")"
+    }
+    private func look() {
+        guard let before = locked({ known }) else { return } // 还没列过
+        let now = Gallery.summary()
+        guard now != before else { return }
+        locked { known = now }
+        NSLog("magpie: found changes")
+        onChange()
     }
 
     // ---------- 索引 ----------
@@ -125,9 +149,14 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        let summary = Gallery.summary()
         let result = PHAsset.fetchAssets(with: options)
-        locked { fetched = result }
+        locked {
+            fetched = result
+            known = summary
+        }
         let albums = albums()
+        NSLog("magpie: albums read")
         var next: [String: Item] = [:], keys = Set<String>(), page: [[String: Any]] = [], videos = 0, missing = 0
         NSLog("magpie: listing %d assets", result.count)
         for index in 0..<result.count {
@@ -155,6 +184,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         locked { items = next }
         if !page.isEmpty { try await link.send(["op": "page", "items": page]) }
         try await link.send(["op": "end"])
+        NSLog("magpie: list sent")
         Notes.shared.save(keeping: keys)
         NSLog("magpie: listed %d, not ready %d", next.count, missing)
         // 刚拍的照片系统可能还没处理完，这次先跳过，过一会儿让电脑再读一次
