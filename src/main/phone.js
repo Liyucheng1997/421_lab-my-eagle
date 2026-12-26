@@ -441,7 +441,7 @@ class Phone {
           delete r.local;
         }
         check();
-        this.send('phone:progress', this.trashing || '请在手机上确认移入回收站');
+        this.send('phone:progress', this.trashing || (this.platform === 'ios' ? '请在 iPhone / iPad 上确认删除' : '请在手机上确认移入回收站'));
         const result = await this.request('trash', { items: records });
         if (result.trashed !== true) throw Error('手机未确认删除');
         this.refresh();

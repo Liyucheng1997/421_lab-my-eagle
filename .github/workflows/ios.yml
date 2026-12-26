@@ -1,0 +1,82 @@
+# iPhone / iPad 端：只能在 macOS 上编译。
+#   推送到 ios/** 分支或手动运行：编译、在模拟器里实测，IPA 在运行记录的 Artifacts 里
+#   发布 Release 时：同上，再把 IPA 补传到那个 Release；设了 APPDROP_UPDATE_LINK 就同时更新 AppDrop 安装链接
+# IPA 没有签名，由 AppDrop 用安装者自己的 Apple ID 签，这里不需要证书。
+name: iOS
+on:
+  release:
+    types: [published]
+  push:
+    branches: ['ios/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/build-ios.sh
+      - run: bash scripts/build-ios.sh simulator
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magpie-ios
+          path: dist/*.ipa
+          if-no-files-found: error
+          compression-level: 0
+      - run: tar -C dist -cf simulator.tar ios-simulator
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator
+          path: simulator.tar
+          retention-days: 3
+
+  simulator:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-simulator
+      - run: mkdir -p dist && tar -C dist -xf simulator.tar
+      - run: node tests/ios-sim.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-ios
+          path: smoke/ios/
+
+  publish:
+    if: github.event_name == 'release'
+    needs: [build, simulator]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: magpie-ios
+          path: ipa
+      - run: gh release upload "$TAG" ipa/*.ipa --clobber
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - name: 更新 AppDrop 安装链接
+        if: env.LINK != ''
+        run: npx --yes appdrop@0.14.1 ipa/*.ipa --update "$LINK" --label "$TAG"
+        env:
+          LINK: ${{ secrets.APPDROP_UPDATE_LINK }}
+          TAG: ${{ github.event.release.tag_name }}

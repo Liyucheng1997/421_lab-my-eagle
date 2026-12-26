@@ -48,6 +48,11 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(out, 'icon.svg'), SVG);
   const sizes = [16, 24, 32, 48, 64, 128, 256];
   fs.writeFileSync(path.join(out, 'icon.ico'), ico(sizes.map((size) => ({ size, buf: img.resize({ width: size, height: size, quality: 'best' }).toPNG() }))));
+  // iPhone 端：圆角由系统裁，图要铺满、不能透明
+  const full = SVG.replace('viewBox="0 0 1024 1024"', 'viewBox="64 64 896 896"').replace(' rx="208"', '');
+  await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<html><body style="margin:0;overflow:hidden;background:#0071e3">${full.replace('<svg ', '<svg width="1024" height="1024" ')}</body></html>`));
+  await new Promise((r) => setTimeout(r, 500));
+  fs.writeFileSync(path.join(__dirname, '../ios/icon.png'), (await win.webContents.capturePage({ x: 0, y: 0, width: 1024, height: 1024 })).resize({ width: 1024, height: 1024 }).toPNG());
   console.log('icon written');
   app.quit();
 });

@@ -17,7 +17,7 @@ const HEAD = 44; // 日期标题的高度
 const error = e => toast(cleanErr(e), 'error', 4800);
 const url = bytes => URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
 
-// kind 'phone': Android over Wi-Fi (QR pairing). kind 'usb': iPhone / iPad by cable, shown while plugged in.
+// kind 'phone': Android / iPhone over Wi-Fi (QR pairing). kind 'usb': iPhone / iPad by cable, shown while plugged in.
 export function initPhone(app, kind = 'phone') {
   const usb = kind === 'usb';
   const api = usb ? window.mag.usb : window.mag.phone;
@@ -28,7 +28,7 @@ export function initPhone(app, kind = 'phone') {
         <p class="ph-hint">正在等待设备…</p>
       </div>` : `<div class="ph-box">
         <h2>无线连接手机</h2>
-        <p>手机和电脑接入同一局域网，打开安卓端 Magpie 扫码。<br>iPhone / iPad 不用扫码：插上数据线，解锁并点「信任」，左边会自动出现。</p>
+        <p>手机和电脑接入同一局域网，打开手机上的 Magpie 扫码。安卓和 iPhone / iPad 都可以。<br>iPhone / iPad 没装 Magpie 也行：插上数据线，解锁并点「信任」，左边会自动出现。</p>
         <div class="ph-code"></div>
         <select aria-label="电脑网络接口"></select>
         <p class="ph-hint"></p>
@@ -461,7 +461,7 @@ export function initPhone(app, kind = 'phone') {
       await api.transfer({ ids, ...dest, mode: op });
       if (dest.dir) localStorage.setItem('magpie-phone-dir', dest.dir);
       selection.clear();
-      toast(({ copy: '已复制 ', move: '已移动 ', trash: usb ? '已从设备删除 ' : status.permanent ? '已从手机删除 ' : '已移入手机回收站 ' })[op] + what + (dest.dir ? ' 到 ' + dest.dir : ''), 'success');
+      toast(({ copy: '已复制 ', move: '已移动 ', trash: usb ? '已从设备删除 ' : status.permanent ? '已从手机删除 ' : status.platform === 'ios' ? '已移到手机的「最近删除」 ' : '已移入手机回收站 ' })[op] + what + (dest.dir ? ' 到 ' + dest.dir : ''), 'success');
     } catch (e) { error(e); }
     finally { busy = false; controls(); }
   }
@@ -487,7 +487,7 @@ export function initPhone(app, kind = 'phone') {
     folder.add(new Option('电脑上的其他文件夹…', PICK));
     folder.value = target || '';
     folder.hidden = mode === 'trash';
-    const gone = status.permanent ? '永久删除（这台手机没有系统回收站，无法恢复）' : '移入系统回收站';
+    const gone = status.permanent ? '永久删除（这台手机没有系统回收站，无法恢复）' : status.platform === 'ios' ? '移到「最近删除」（保留 30 天；开着 iCloud 照片时，其他设备上也会一起删除）' : '移入系统回收站';
     // By cable there is no prompt on the device: this dialog is the only confirmation.
     const device = '设备上的原件会被删除，实况照片连同它的视频一起删除，请当作无法恢复。';
     body.querySelector('p').textContent = usb && !status.canTrash ? '复制会保留设备上的原件，实况照片连同视频一起保存。这台设备不支持移动和删除。' : usb ? (mode === 'trash' ? '确认后将从设备上删除所选的 ' + what + '。' + device + '电脑已保存的副本不受影响。' :
