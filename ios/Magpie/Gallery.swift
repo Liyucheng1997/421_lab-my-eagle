@@ -17,7 +17,24 @@ private struct Parts {
     let name: String
     let raw: Bool // RAW + JPEG：只传得走其中一个
 
-    init?(_ asset: PHAsset) {
+    // 查一张照片由哪些文件组成是同步调用，要等系统的照片服务（assetsd）回答。它忙不过来时会几分钟不回应，
+    // 所以放到单独的线程上限时等，别把整个连接拖住。大小也在这里一起取
+    private static let queue = DispatchQueue(label: "magpie.parts", attributes: .concurrent)
+    static func of(_ asset: PHAsset, seconds: Double = 20) async throws -> (parts: Parts, size: Int64, live: Int64?) {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(parts: Parts, size: Int64, live: Int64?), Error>) in
+            let once = Once(continuation)
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { once.finish(.failure(Slow())) }
+            queue.async {
+                autoreleasepool {
+                    guard let parts = Parts(asset) else { return once.finish(.failure(Failure("照片已变动，请刷新"))) }
+                    once.finish(.success((parts, declaredSize(parts.main), parts.live.map(declaredSize))))
+                }
+            }
+        }
+    }
+    struct Slow: LocalizedError { var errorDescription: String? { "手机的照片服务正忙，没有回应，请过一会儿再试" } }
+
+    private init?(_ asset: PHAsset) {
         let all = PHAssetResource.assetResources(for: asset)
         func pick(_ types: [PHAssetResourceType]) -> PHAssetResource? {
             for type in types { if let found = all.first(where: { $0.type == type }) { return found } }
@@ -73,6 +90,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
     private var fetched: PHFetchResult<PHAsset>?
     private var clips: [(id: String, url: URL)] = [] // 正在一段一段传的视频，最多两个；只在逐个处理的请求里用
     private var skipped = 0 // 连续几次有照片没准备好
+    private var unread = 0
     private var known: String?
     private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "magpie.gallery", qos: .utility))
     private let folder: URL
@@ -157,12 +175,13 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         }
         let albums = albums()
         NSLog("magpie: albums read")
+        var slow = false
         var next: [String: Item] = [:], keys = Set<String>(), page: [[String: Any]] = [], videos = 0, missing = 0
         NSLog("magpie: listing %d assets", result.count)
         for index in 0..<result.count {
             let asset = result.object(at: index)
             let stamp = Gallery.stamp(asset), key = "\(asset.localIdentifier)|\(stamp)", video = asset.mediaType == .video
-            guard let note = await note(asset, key: key) else {
+            guard let note = await note(asset, key: key, slow: &slow) else {
                 missing += 1
                 continue
             }
@@ -188,20 +207,29 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         Notes.shared.save(keeping: keys)
         NSLog("magpie: listed %d, not ready %d", next.count, missing)
         // 刚拍的照片系统可能还没处理完，这次先跳过，过一会儿让电脑再读一次
-        skipped = missing > 0 ? skipped + 1 : 0
-        if missing > 0 && skipped <= 5 {
+        skipped = missing > 0 && missing >= unread ? skipped + 1 : 0 // 每次都有进展就一直读下去
+        unread = missing
+        if missing > 0 && skipped <= 8 {
             let again = onChange
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) { again() }
         }
         return (next.count - videos, videos)
     }
-    private func note(_ asset: PHAsset, key: String) async -> Notes.Note? {
+    // slow：照片服务这一轮已经没回应过，剩下没查过的都留到下次，不一张张地等
+    private func note(_ asset: PHAsset, key: String, slow: inout Bool) async -> Notes.Note? {
         if let known = Notes.shared[key] { return known }
-        guard let parts = autoreleasepool(invoking: { Parts(asset) }) else { return nil }
-        var size = declaredSize(parts.main)
+        if slow { return nil }
+        let found: (parts: Parts, size: Int64, live: Int64?)
+        do { found = try await Parts.of(asset, seconds: 5) } catch {
+            slow = error is Parts.Slow
+            NSLog("magpie: no answer for %@, slow %d", asset.localIdentifier, slow ? 1 : 0)
+            return nil
+        }
+        let parts = found.parts
+        var size = found.size
         if size <= 0 { size = await measure(parts.main) }
         guard size > 0 else { return nil } // 不记下来，下次重新看
-        var live = parts.live.map(declaredSize)
+        var live = found.live
         if let known = live, known <= 0, let resource = parts.live { live = await measure(resource) }
         if let known = live, known <= 0 || known > fileMax { live = nil }
         let note = Notes.Note(name: parts.name, size: size, live: live)
@@ -290,7 +318,8 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
 
     func original(_ link: Link, req: Int, id: String, live: Bool) async throws {
         let (item, asset) = try find(id)
-        guard let parts = Parts(asset), let resource = live ? parts.live : parts.main, let size = live ? item.live : item.size else { throw Failure("这张照片没有实况视频") }
+        let parts = try await Parts.of(asset).parts
+        guard let resource = live ? parts.live : parts.main, let size = live ? item.live : item.size else { throw Failure("这张照片没有实况视频") }
         guard size <= fileMax else { throw Failure("原图超出大小限制") }
         let url = try await export(resource, size: size) { link.progress(req) }
         defer { try? FileManager.default.removeItem(at: url) }
@@ -306,7 +335,7 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
         let url: URL
         if let ready = clips.first(where: { $0.id == id }) { url = ready.url } else {
             while clips.count > 1 { try? FileManager.default.removeItem(at: clips.removeFirst().url) }
-            guard let parts = Parts(asset) else { throw Failure("视频已变动，请刷新") }
+            let parts = try await Parts.of(asset).parts
             url = try await export(parts.main, size: item.size) { link.progress(req) }
             try check(url, item, live: false)
             clips.append((id, url))
@@ -331,7 +360,8 @@ final class Gallery: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable
             let (item, asset) = try find(record["id"] as? String ?? "")
             guard asset.canPerform(.delete) else { throw Failure("系统不允许删除「\(item.name)」，已取消") }
             if let expected = record["sha256"] as? String { // 移动：电脑那份必须和现在的原件一致，而且没有落下别的文件
-                guard let parts = Parts(asset) else { throw Failure("照片已变动，请刷新") }
+                let parts = try await Parts.of(asset).parts
+                progress()
                 if parts.raw { throw Failure("「\(item.name)」是 RAW + JPEG，电脑上只存了一份，请用复制。已取消删除") }
                 if asset.representsBurst { throw Failure("「\(item.name)」是一组连拍，电脑上只存了一张，请用复制。已取消删除") }
                 if parts.live != nil && item.live == nil { throw Failure("「\(item.name)」的实况视频没有存到电脑，请用复制。已取消删除") }

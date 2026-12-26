@@ -58,6 +58,22 @@ async function allowPhotos() {
   console.log('  改为：' + (await rows()).trim().replaceAll('\n', '  '));
   await sim(['spawn', udid, 'launchctl', 'stop', 'com.apple.tccd']).catch(e => console.log('  ' + e.message)); // 让它重新读
 }
+// 模拟器的照片服务 assetsd 在慢机器上偶尔会停住，连 addmedia 都没反应。重启它再来
+const restartPhotos = () => sim(['spawn', udid, 'launchctl', 'kill', 'SIGKILL', 'user/501/com.apple.assetsd'], 60)
+  .catch(() => run('pkill', ['-9', '-f', 'RuntimeRoot.*assetsd'])).catch(e => console.log('  ' + e.message));
+async function add(...files) {
+  try { await sim(['addmedia', udid, ...files], 90); }
+  catch { console.log('  ⚠ 模拟器的照片服务没有回应，重启它'); await restartPhotos(); await sleep(3000); await sim(['addmedia', udid, ...files]); }
+}
+// 卡住时看看两边各停在哪
+async function stacks() {
+  for (const [name, pattern, keep] of [['Magpie', 'Magpie.app/Magpie', /Magpie|PHAsset|xpc|PhotoLibrary/], ['assetsd', 'RuntimeRoot.*assetsd', /PhotoLibrary|xpc|mutex|psynch|semaphore|sqlite|CoreData/]]) {
+    const pid = (await run('pgrep', ['-f', pattern]).catch(() => '')).trim().split('\n')[0];
+    if (!pid) { console.log(`  ${name} 没在运行`); continue; }
+    const text = await run('sample', [pid, '1', '-mayDie'], 90).catch(String);
+    console.log(`  ---- ${name} ${pid}\n` + text.split('\n').slice(0, 1500).filter(l => /Thread_/.test(l) || keep.test(l)).map(l => l.slice(0, 170)).slice(0, 110).join('\n'));
+  }
+}
 const makeMedia = async () => {
   await run('sips', ['-s', 'format', 'jpeg', 'ios/icon.png', '--out', media('IMG_9001.JPG')]);
   if (!parts.includes('transfer')) return;
@@ -72,8 +88,8 @@ await sim(['bootstatus', udid, '-b'], 400);
 step('装应用、放素材');
 await sim(['install', udid, app]);
 await allowPhotos();
-await sim(['addmedia', udid, ...['IMG_9001.JPG', 'IMG_9002.HEIC', 'IMG_9003.MOV'].map(media).filter(f => fs.existsSync(f))]);
-if (parts.includes('transfer')) await sim(['addmedia', udid, media('IMG_9004.JPG'), media('IMG_9004.MOV')]);
+await add(...['IMG_9001.JPG', 'IMG_9002.HEIC', 'IMG_9003.MOV'].map(media).filter(f => fs.existsSync(f)));
+if (parts.includes('transfer')) await add(media('IMG_9004.JPG'), media('IMG_9004.MOV'));
 
 const events = [];
 const phone = new Phone({ current: () => 'test', hasFolder: () => true }, (ev, data) => {
@@ -110,26 +126,38 @@ async function transfer(items) {
 
   step('相册变化会通知电脑');
   const before = await inLibrary();
-  await sim(['addmedia', udid, media('IMG_9005.JPG')]);
+  await add(media('IMG_9005.JPG'));
   step(`  已放入新照片，相册 ${before} → ${await inLibrary()} 项`);
   const added = () => phone.photos.size === items.length + 1;
   const notes = async () => console.log((await sim(['spawn', udid, 'log', 'show', '--last', '10m', '--style', 'compact', '--predicate', 'process == "Magpie" AND eventMessage CONTAINS "magpie:"'])).trim());
+  // 新照片要自己出现。照片服务停住时，列表也必须照常读完（少了新照片而已），服务恢复后再补上
+  const appears = async (what, test) => {
+    try { return await until(what, test, 45); } catch {}
+    console.log(`  ⚠ ${what}还没出现。看看列表读得完吗`);
+    await stacks();
+    const ready = indexed(40);
+    phone.refresh();
+    await ready;
+    step('  列表照常读完，重启照片服务');
+    await restartPhotos();
+    await until(what, test, 120);
+  };
   try {
-    await until('新照片', added, 90);
+    await appears('新照片', added);
     step('  电脑自动看到了');
     // 刚放进去、系统还没处理完就让电脑刷新：曾经卡在“正在读取相册…”
     for (let n = 1; n <= 8; n++) {
-      const file = media(`IMG_91${n}0.JPG`), want = phone.photos.size + 1;
+      const file = media(`IMG_91${n}0.JPG`), name = path.basename(file);
       await run('sips', ['-s', 'format', 'jpeg', '-z', String(200 + n * 100), '320', 'ios/icon.png', '--out', file]);
-      const adding = sim(['addmedia', udid, file]);
+      const adding = add(file);
       phone.refresh();
       await adding;
       phone.refresh();
-      await until(`第 ${n} 张新照片`, () => phone.photos.size === want, 90);
-      const { sha256 } = await phone.request('original', { id: [...phone.photos.values()].find(i => i.name === path.basename(file)).id });
+      await appears(`第 ${n} 张新照片`, () => [...phone.photos.values()].some(i => i.name === name));
+      const { sha256 } = await phone.request('original', { id: [...phone.photos.values()].find(i => i.name === name).id });
       assert.equal(sha256, fileSha(file));
+      step(`  第 ${n} 张`);
     }
-    step('  连放 8 张，每张都马上看到');
   } finally { await notes(); }
 }
 

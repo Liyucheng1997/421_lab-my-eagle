@@ -252,7 +252,7 @@ private final class Requests: @unchecked Sendable {
             default: throw Failure("不支持此操作")
             }
         } catch {
-            let text = (error as? Failure)?.text ?? "手机端出错：\(error.localizedDescription)"
+            let text = (error as? LocalizedError)?.errorDescription ?? "手机端出错：\(error.localizedDescription)"
             try? await link.send(["op": req == 0 ? "error" : "reply", "req": req, "error": text])
         }
     }
