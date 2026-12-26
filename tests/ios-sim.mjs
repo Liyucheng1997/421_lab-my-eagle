@@ -158,6 +158,22 @@ async function transfer(items) {
       assert.equal(sha256, fileSha(file));
       step(`  第 ${n} 张`);
     }
+
+    // 故意让照片服务停住：列表仍要读完，只少这一张；恢复后自己补上
+    const file = media('IMG_9200.JPG'), has = () => [...phone.photos.values()].some(i => i.name === 'IMG_9200.JPG'), count = phone.photos.size;
+    await run('sips', ['-s', 'format', 'jpeg', '-z', '640', '320', 'ios/icon.png', '--out', file]);
+    const pids = (await run('pgrep', ['-f', 'RuntimeRoot.*assetsd'])).trim().split('\n');
+    await add(file);
+    await run('kill', ['-STOP', ...pids]);
+    try {
+      const stalled = Date.now(), ready = indexed(60);
+      phone.refresh();
+      await ready;
+      step(`  照片服务停住时，列表 ${((Date.now() - stalled) / 1000).toFixed(1)} 秒读完，${phone.photos.size} 项${has() ? '（新照片赶在停住前读到了）' : '，暂缺新照片'}`);
+      assert(phone.photos.size >= count);
+    } finally { await run('kill', ['-CONT', ...pids]); }
+    await until('恢复后补上新照片', has, 90);
+    step('  恢复后自己补上了');
   } finally { await notes(); }
 }
 
