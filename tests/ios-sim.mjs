@@ -46,6 +46,18 @@ const [runtime, device] = Object.entries(JSON.parse(await sim(['list', 'devices'
 const udid = device.udid;
 const shot = name => sim(['io', udid, 'screenshot', path.join(shots, name + '.png')], 90);
 step(`启动 ${device.name} · ${runtime.split('.').pop()}`);
+// simctl 的授权在新系统上不一定算数（应用看到的仍是“还没问过”），所以再直接改这台模拟器的权限记录
+async function allowPhotos() {
+  await sim(['privacy', udid, 'grant', 'photos', ID]);
+  const db = path.join(os.homedir(), 'Library/Developer/CoreSimulator/Devices', udid, 'data/Library/TCC/TCC.db');
+  const sql = text => run('sqlite3', ['-cmd', '.timeout 5000', db, text]);
+  const rows = () => sql(`SELECT service, client_type, auth_value, auth_reason, auth_version, flags FROM access WHERE client = '${ID}'`);
+  console.log('  授权记录：' + (await rows()).trim().replaceAll('\n', '  '));
+  await sql(`DELETE FROM access WHERE client = '${ID}' AND service = 'kTCCServicePhotos';
+    INSERT INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags) VALUES ('kTCCServicePhotos', '${ID}', 0, 2, 2, 2, 0)`);
+  console.log('  改为：' + (await rows()).trim().replaceAll('\n', '  '));
+  await sim(['spawn', udid, 'launchctl', 'stop', 'com.apple.tccd']).catch(e => console.log('  ' + e.message)); // 让它重新读
+}
 const makeMedia = async () => {
   await run('sips', ['-s', 'format', 'jpeg', 'ios/icon.png', '--out', media('IMG_9001.JPG')]);
   if (!parts.includes('transfer')) return;
@@ -59,7 +71,7 @@ step('素材好了，等模拟器启动');
 await sim(['bootstatus', udid, '-b'], 400);
 step('装应用、放素材');
 await sim(['install', udid, app]);
-await sim(['privacy', udid, 'grant', 'photos', ID]);
+await allowPhotos();
 await sim(['addmedia', udid, ...['IMG_9001.JPG', 'IMG_9002.HEIC', 'IMG_9003.MOV'].map(media).filter(f => fs.existsSync(f))]);
 if (parts.includes('transfer')) await sim(['addmedia', udid, media('IMG_9004.JPG'), media('IMG_9004.MOV')]);
 
