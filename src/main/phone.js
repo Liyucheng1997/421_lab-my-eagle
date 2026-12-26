@@ -431,7 +431,7 @@ class Phone {
           copied++;
           record.sha256 = sha256;
         }
-        if (record.local) await lib.stamp?.(record.local, item.time, item.saved);
+        if (record.local) await lib.stamp?.(record.local, item.time || item.saved);
         records.push(record);
       }
       if (mode !== 'copy') {

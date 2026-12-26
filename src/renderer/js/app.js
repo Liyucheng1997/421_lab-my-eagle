@@ -1,11 +1,10 @@
 // 入口：搭界面、连主进程、快捷键、拖放导入、右键菜单
 import { h, esc, bus, fmtNum, modKey, keyLabel, FILE_MANAGER, SYSTEM_TRASH } from './util.js';
 import { icon } from './icons.js';
-import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath, folderSubtree, applyTaken } from './store.js';
+import { state, setLibrary, setMeta, applyItems, setSection, select, selectedItems, clearSelection, setLayout, folderPath, folderSubtree } from './store.js';
 import { initSidebar, footer, folderMenu, newFolder } from './sidebar.js';
 import { initToolbar, focusSearch, syncInspectorButton } from './toolbar.js';
 import { initGrid, navigate, cardAt, relayout } from './grid.js';
-import { initCalendar } from './libcal.js';
 import { initInspector, folderPicker } from './inspector.js';
 import { openViewer, isViewerOpen } from './viewer.js';
 import { initTagsPage, showWelcome, openSettings, cleanErr } from './pages.js';
@@ -247,8 +246,6 @@ function buildUI(settings) {
   state.sort = v.sort || 'btime';
   state.order = v.order || 'desc';
   state.showName = v.showName !== false;
-  state.calendar = !!v.calendar && state.sort === 'taken';
-  state.group = v.group || 'day';
   if (v.sidebarWidth) app.style.setProperty('--side-w', `${v.sidebarWidth}px`);
   if (v.inspector === false) app.classList.add('no-insp');
 
@@ -258,10 +255,7 @@ function buildUI(settings) {
   content = h('<main class="content"></main>');
   initToolbar(app, content, { importMenu, toggleInspector, toggleAI: () => toggleAI() });
   app.appendChild(content);
-  const libMain = h('<div class="lib-main"></div>');
-  content.appendChild(libMain);
-  initGrid(libMain, { onOpen: (id) => openViewer(id), onContext: (e, id) => (id ? itemMenu(e, id) : blankMenu(e)) });
-  initCalendar(libMain);
+  initGrid(content, { onOpen: (id) => openViewer(id), onContext: (e, id) => (id ? itemMenu(e, id) : blankMenu(e)) });
   initTagsPage(content);
   initInspector(app, { preview: openViewer, exportItems, deleteItems, openFolder: (id) => setSection(`folder:${id}`), ai: () => toggleAI(true) });
   initAI(app);
@@ -480,7 +474,6 @@ async function boot() {
     enqueue(d.upsert);
   });
   mag.lib.onMeta(setMeta);
-  mag.lib.onTaken(applyTaken);
 
   const loading = h(`<div class="welcome"><div class="drag-strip drag"></div><div class="loading-lib"><div class="spinner"></div><span>正在打开素材库…</span></div></div>`);
   document.body.appendChild(loading);

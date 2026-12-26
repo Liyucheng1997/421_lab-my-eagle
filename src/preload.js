@@ -62,7 +62,6 @@ contextBridge.exposeInMainWorld('mag', {
     snapshot: () => invoke('lib:snapshot'),
     onItems: on('lib:items'),
     onMeta: on('lib:meta'),
-    onTaken: on('lib:taken'),
     onLoading: on('lib:loading'),
   },
   import: {

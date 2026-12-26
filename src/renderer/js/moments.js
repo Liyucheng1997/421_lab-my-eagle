@@ -19,15 +19,6 @@ export function timeFromName(name, now = Date.now()) {
 
 export const photoTime = (p, now = Date.now()) => (p.time && p.time < now + DAY ? p.time : timeFromName(p.name, now) || (p.saved && p.saved < now + DAY ? p.saved : 0));
 
-// 素材库里的素材：文件里自带的 → 从手机存进来时手机说的 → 文件名里的日期。from 说明是哪来的
-export function takenOf(it, now = Date.now()) {
-  const own = it.taken ? new Date(it.taken).getTime() : 0; // 不带时区的文字按当地时间读，见 src/main/taken.js
-  if (own > 0) return { t: own, from: 'file' };
-  if (it.takenAt > 0 && it.takenAt < now + DAY) return { t: it.takenAt, from: 'phone' };
-  const t = timeFromName(it.name, now);
-  return { t, from: t ? 'name' : '' };
-}
-
 export function dayKey(t) {
   if (!t) return '';
   const d = new Date(t);
