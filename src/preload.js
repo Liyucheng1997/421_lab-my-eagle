@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('mag', {
     cancelVideo: id => invoke('phone:cancelVideo', id),
     onVideo: on('phone:video'), // { id, percent } while it is being read
     transfer: opts => invoke('phone:transfer', opts),
+    copy: ids => invoke('phone:copy', ids), // → false when a newer copy replaced it
+    take: (ids, job) => invoke('phone:take', ids, job), // read to this computer, ready for drag; → false when cancelled
+    untake: job => invoke('phone:untake', job),
+    drag: ids => ipcRenderer.send('phone:drag', ids),
     onStatus: on('phone:status'),
     onIndex: on('phone:index'),
     onProgress: on('phone:progress'),
@@ -35,6 +39,10 @@ contextBridge.exposeInMainWorld('mag', {
     cancelVideo: id => invoke('usb:cancelVideo', id),
     onVideo: on('usb:video'), // { id, percent } while it is being read
     transfer: opts => invoke('usb:transfer', opts),
+    copy: ids => invoke('usb:copy', ids), // → false when a newer copy replaced it
+    take: (ids, job) => invoke('usb:take', ids, job), // read to this computer, ready for drag; → false when cancelled
+    untake: job => invoke('usb:untake', job),
+    drag: ids => ipcRenderer.send('usb:drag', ids),
     onStatus: on('usb:status'),
     onIndex: on('usb:index'),
     onProgress: on('usb:progress'),
@@ -45,6 +53,7 @@ contextBridge.exposeInMainWorld('mag', {
     openExternal: (url) => invoke('app:openExternal', url),
     setOverlay: (dark) => ipcRenderer.send('app:overlay', dark),
     pathForFile: (file) => webUtils.getPathForFile(file),
+    copyPng: (bytes) => invoke('app:copyPng', bytes),
     onNav: on('app:nav'),
   },
   // 选一个文件夹，返回路径；取消返回 null

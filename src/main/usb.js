@@ -6,7 +6,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { Duplex } = require('node:stream');
-const { Phone, isVideo } = require('./phone');
+const { Phone, isVideo, outgoing } = require('./phone');
 
 // The helper's stdout/stdin as one stream, the shape Phone.accept reads frames from and writes to.
 function stdio(child) {
@@ -88,6 +88,7 @@ function register({ app, ipcMain, library, send }) {
     video: id => phone.video(id),
     cancelVideo: id => phone.cancelVideo(id),
     transfer: opts => phone.transfer(opts),
+    ...outgoing({ app, ipcMain, phone, kind: 'usb' }),
   };
   for (const [action, fn] of Object.entries(handlers)) ipcMain.handle('usb:' + action, (_, ...args) => fn(...args));
   app.on('before-quit', () => {

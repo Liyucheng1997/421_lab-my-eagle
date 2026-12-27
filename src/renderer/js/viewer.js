@@ -1,5 +1,5 @@
 // 全屏预览：图片可缩放拖动，视频 / 音频直接播放，字体看样张，PDF 和文本直接显示
-import { h, esc, fmtSize, kindOf, TEXT_EXT, needsDecode, fullImageUrl } from './util.js';
+import { h, esc, fmtSize, kindOf, TEXT_EXT, needsDecode, fullImageUrl, modKey } from './util.js';
 import { icon, kindIcon } from './icons.js';
 import { state, select } from './store.js';
 import { bus } from './util.js';
@@ -13,7 +13,7 @@ let live = null; // 实况照片的视频，叠在图片上、跟着一起缩放
 let leaving = null; // 离开正在看的视频时，别让设备继续白读
 let fontSeq = 0;
 // Photos that are not library items (a phone's): { ids, item(id) → { id, name, ext, size, thumbUrl },
-// full(id) → Promise<url>, video(id, percent) → Promise<url>, leave(id) }. They have no file to open or analyse, and no place in navigation history.
+// full(id) → Promise<url>, video(id, percent) → Promise<url>, leave(id), copy(id) }. They have no file to open or analyse, and no place in navigation history.
 let source = null;
 
 export const isViewerOpen = () => !!el;
@@ -158,6 +158,9 @@ function onKey(e) {
   } else if (k === '1') {
     handled();
     actual();
+  } else if (modKey(e) && k.toLowerCase() === 'c' && source?.copy) {
+    handled();
+    source.copy(list[index]);
   } else if (k === 'Enter' && !source) {
     handled();
     window.mag.items.open(list[index]);

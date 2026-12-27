@@ -106,3 +106,7 @@
 .ph-empty:not(:empty) { text-align:center; color:var(--text-2); padding:15vh 0; }
 .ph-clip { position:absolute; left:7px; bottom:7px; height:20px; padding:0 7px 0 6px; border-radius:6px; background:rgba(0,0,0,.55); color:#fff; font-size:11px; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-variant-numeric:tabular-nums; pointer-events:none; }
 .ph-clip svg { width:10px; height:10px; fill:currentColor; }
+.ph-carry { position:fixed; z-index:200; display:flex; align-items:center; gap:10px; max-width:320px; padding:6px 14px 6px 6px; border-radius:12px; background:var(--panel); box-shadow:var(--shadow-pop, 0 8px 28px #0003); font-size:12.5px; color:var(--text-2); pointer-events:none; }
+.ph-carry img { flex:none; width:40px; height:40px; object-fit:cover; border-radius:8px; }
+.ph-carry span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.ph-carry span:only-child { padding:6px 0 6px 8px; }

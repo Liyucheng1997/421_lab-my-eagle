@@ -365,7 +365,17 @@ class Phone {
     if (clip.ready) return; // already here: keep it for going back
     clip.cancelled = true;
     this.watched.delete(id); // watching it again starts afresh
-    for (const [req, p] of this.pending) if (p.op === 'save' && p.path === clip.file) this.tell({ op: 'cancel', req });
+    this.cancelSave(clip.file);
+  }
+  cancelSave(file) { // the cable helper is writing this file itself: ask it to stop
+    for (const [req, p] of this.pending) if (p.op === 'save' && p.path === file) this.tell({ op: 'cancel', req });
+  }
+  // The verified original, written to `file`. Setting job.cancelled stops a video between pieces.
+  async fetchTo(item, file, onPercent, job) {
+    if (isVideo(item.name)) return this.save(item, file, onPercent, job);
+    const { bytes, sha256 } = await this.request('original', { id: item.id });
+    if (!bytes || bytes.length !== item.size || hash(bytes) !== sha256) throw Error('原图传输校验失败');
+    await fs.promises.writeFile(file, bytes);
   }
   // The verified original for a drag out of the window: { body, size }.
   async openFile(id) {
@@ -456,6 +466,35 @@ class Phone {
   }
 }
 
+// Copying to the clipboard and dragging into other apps; the same for a phone and for the cable (usb.js).
+function outgoing({ app, ipcMain, phone, kind }) {
+  const { nativeImage } = require('electron');
+  const { copyFiles } = require('./clipboard');
+  const { Outbox } = require('./outbox');
+  const box = new Outbox(phone, path.join(app.getPath('userData'), kind + '-out'));
+  const blank = path.join(__dirname, '../../build/icon.png');
+  let icon = null;
+  // The window asks for this once the files are here and the mouse button is still down.
+  ipcMain.on(kind + ':drag', (e, ids) => {
+    const files = box.files(ids);
+    if (files) e.sender.startDrag({ files, file: files[0], icon: icon || nativeImage.createFromPath(blank).resize({ width: 96 }) });
+  });
+  app.on('before-quit', () => box.cleanUp());
+  return {
+    take: async (ids, job) => {
+      const files = await box.take(ids, job);
+      if (!files) return false;
+      // The thumbnail under the cursor; not worth waiting for.
+      const thumb = await Promise.race([phone.preview(ids[0], false).catch(() => null), new Promise(r => setTimeout(r, 300, null))]);
+      const image = thumb && nativeImage.createFromBuffer(Buffer.from(thumb));
+      icon = image && !image.isEmpty() ? image.resize({ width: 96 }) : null;
+      return true;
+    },
+    untake: job => box.cancel(job),
+    copy: ids => box.copy(ids, copyFiles),
+  };
+}
+
 function register({ app, ipcMain, safeStorage, library, send }) {
   const file = path.join(app.getPath('userData'), 'phone.bin');
   let revision = 0;
@@ -474,6 +513,7 @@ function register({ app, ipcMain, safeStorage, library, send }) {
   }, path.join(app.getPath('userData'), 'phone-videos'));
   phone.cleanUp();
   require('./device-files').serve('phone', phone);
+  const out = outgoing({ app, ipcMain, phone, kind: 'phone' });
   phone.heic = require('./heic');
   const ready = (async () => {
     if (!fs.existsSync(file)) return;
@@ -494,10 +534,11 @@ function register({ app, ipcMain, safeStorage, library, send }) {
     video: id => phone.video(id),
     cancelVideo: id => phone.cancelVideo(id),
     transfer: opts => phone.transfer(opts),
+    ...out,
   };
   for (const [action, fn] of Object.entries(handlers)) {
     ipcMain.handle('phone:' + action, async (_, ...args) => { await ready; return fn(...args); });
   }
   app.on('before-quit', () => { phone.stop(false); phone.cleanUp(); });
 }
-module.exports = { Phone, isVideo, register };
+module.exports = { Phone, isVideo, outgoing, register };

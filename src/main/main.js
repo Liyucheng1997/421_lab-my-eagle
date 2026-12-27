@@ -209,14 +209,6 @@ function readClipboardFiles() {
   });
 }
 
-function copyFiles(paths) {
-  if (isMac) return mac.copyFiles(paths);
-  return new Promise((resolve, reject) => {
-    const list = paths.map((p) => `'${p.replace(/'/g, "''")}'`).join(',');
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Set-Clipboard -LiteralPath ${list}`], { windowsHide: true, timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
-  });
-}
-
 // ---------- IPC ----------
 function register() {
   library.init({ emit: send, cacheDir: app.getPath('userData') });
@@ -231,6 +223,7 @@ function register() {
     const r = await dialog.showOpenDialog(win, { title, defaultPath: from || undefined, properties: ['openDirectory', 'createDirectory'], buttonLabel: '保存到这里' });
     return r.canceled ? null : r.filePaths[0] || null;
   });
+  ipcMain.handle('app:copyPng', (_e, png) => clipboard.writePng(Buffer.from(png)));
   ipcMain.handle('settings:get', () => settings.get());
   ipcMain.handle('settings:set', (_e, patch) => {
     const s = settings.set(patch);
@@ -322,7 +315,7 @@ function register() {
     shell.openPath(r.filePaths[0]);
     return n;
   });
-  ipcMain.handle('items:copyFiles', (_e, ids) => copyFiles(ids.map((id) => library.filePathOf(id)).filter(Boolean)));
+  ipcMain.handle('items:copyFiles', (_e, ids) => clipboard.copyFiles(ids.map((id) => library.filePathOf(id)).filter(Boolean)));
   // HEIC 解码成 JPEG：max 是长边上限（0 = 原尺寸）
   ipcMain.handle('items:decode', async (_e, id, max) => {
     const p = library.filePathOf(id);

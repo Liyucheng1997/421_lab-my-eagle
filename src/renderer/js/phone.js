@@ -1,7 +1,7 @@
-import { h, bus, fmtNum, fmtSize, isMac, modKey } from './util.js';
+import { h, bus, fmtNum, fmtSize, isMac, modKey, FILE_MANAGER } from './util.js';
 import { icon } from './icons.js';
 import { state, setSection, folderPath } from './store.js';
-import { confirmBox, modal, toast, isModalOpen } from './ui.js';
+import { confirmBox, contextMenu, modal, toast, isModalOpen } from './ui.js';
 import { cleanErr } from './pages.js';
 import { openViewer, closeViewer, isViewerOpen } from './viewer.js';
 import { peekImage, hidePeek } from './peek.js';
@@ -13,6 +13,7 @@ const CAMERA = '\u0001camera'; // 相册下拉框里“相机相册”这一项�
 const VIDEO = '\u0001video'; // “视频”这一项
 const PICK = '\u0001pick', LAST = '\u0001last'; // 保存位置里的“选择文件夹”和“上次的文件夹”
 const HEAD = 44; // 日期标题的高度
+const BIG = 24 << 20; // 比这大的单个文件（多半是视频）拖动时等不及读完
 
 const error = e => toast(cleanErr(e), 'error', 4800);
 const url = bytes => URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
@@ -52,7 +53,7 @@ export function initPhone(app, kind = 'phone') {
         <button class="btn btn-danger" data-action="trash">从手机删除</button>
       </div>
       <div class="ph-main"><div class="ph-scroll"><div class="ph-sticky"></div><div class="ph-cards"></div><div class="ph-empty"></div></div></div>
-      <div class="ph-foot"><span></span><i></i><span>双击预览 · 拖到左侧文件夹，或直接拖到电脑的文件夹里</span></div>
+      <div class="ph-foot"><span></span><i></i><span>双击预览 · ${isMac ? '⌘C' : 'Ctrl+C'} 复制 · 可直接拖到左侧文件夹、电脑文件夹或其他应用</span></div>
     </div>
   </section>`);
   app.appendChild(panel);
@@ -344,16 +345,36 @@ export function initPhone(app, kind = 'phone') {
     };
     node.ondblclick = () => show(item.id);
     node.ondragstart = e => {
-      if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); controls(); }
+      hidePeek();
+      if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); anchor = item.id; controls(); }
+      const ids = chosen();
+      if (ids.length > 1 || item.size <= BIG || taken.has(mark(item))) {
+        e.preventDefault();
+        return carry(ids, e);
+      }
+      // 还没读过的大视频：先当作下载拖出去，松手后资源管理器才来要内容，由主进程现读（device-files.js）。只有资源管理器认
       e.dataTransfer.setData('application/x-magpie-phone', 'selection');
       e.dataTransfer.effectAllowed = 'copy';
-      // 拖到资源管理器或桌面：松手后系统才来要内容，由主进程现读（device-files.js）。这种方式一次只能给一个文件
-      if (selection.size === 1) e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + item.name.replace(/:/g, '_') + ':magpie-device://' + kind + '/' + encodeURIComponent(item.id));
+      e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + item.name.replace(/:/g, '_') + ':magpie-device://' + kind + '/' + encodeURIComponent(item.id));
     };
-    node.ondragend = e => { // 拖了多项到窗口外面：选个文件夹一起存
-      const x = e.screenX - window.screenX, y = e.screenY - window.screenY;
-      const outside = x < 0 || y < 0 || x > window.outerWidth || y > window.outerHeight;
-      if (outside && selection.size > 1 && e.dataTransfer.dropEffect === 'none') saveOutside();
+    node.ondragend = e => { // 对方不认，多半是别的应用：现在读好，再拖一次就行
+      if (e.dataTransfer.dropEffect === 'none' && outside(e)) readAhead([item.id]);
+    };
+    node.oncontextmenu = e => {
+      hidePeek();
+      if (!selection.has(item.id)) { selection.clear(); selection.add(item.id); anchor = item.id; controls(); }
+      const ids = chosen(), one = ids.length === 1;
+      contextMenu(e, [
+        one && { label: '预览', icon: 'eye', shortcut: '空格', action: () => show(item.id) },
+        one && '-',
+        { label: one ? '复制文件' : `复制 ${fmtNum(ids.length)} 个文件`, icon: 'copy', shortcut: 'Ctrl+C', action: () => copyOut(ids) },
+        one && !isVideo(item) && { label: '复制图片', icon: 'image', action: () => copyPicture(item.id) },
+        '-',
+        { label: '复制到…', icon: 'download', disabled: busy, action: () => choose('copy') },
+        { label: '移动到…', icon: 'folder', disabled: busy || !status.canTrash, action: () => choose('move') },
+        '-',
+        { label: action('trash').textContent, icon: 'trash', danger: true, shortcut: 'Delete', disabled: busy || !status.canTrash, action: () => choose('trash') },
+      ]);
     };
     return node;
   }
@@ -443,6 +464,7 @@ export function initPhone(app, kind = 'phone') {
       full: key => original(key),
       video: (key, percent) => watch(key, percent),
       leave: key => api.cancelVideo(key),
+      copy: key => copyOut([key]),
       onClose: key => {
         if (ids || !byId.has(key)) return;
         selection.clear();
@@ -466,12 +488,117 @@ export function initPhone(app, kind = 'phone') {
     finally { busy = false; controls(); }
   }
   const describe = ids => amount(ids.map(id => byId.get(id)).filter(Boolean));
-  async function saveOutside() {
-    const ids = [...selection], gen = generation;
-    if (busy || !status.connected) return;
+  // ---------- 复制到剪贴板、拖到其他应用 ----------
+  // 别的应用只认电脑上真实的文件，所以都要先把原件读到电脑上（主进程 outbox.js）
+  const taken = new Set(); // 已经读过的
+  const mark = p => [p.id, p.name, p.size].join('\n');
+  const chosen = () => view.filter(p => selection.has(p.id)).map(p => p.id);
+  const outside = e => {
+    const x = e.screenX - window.screenX, y = e.screenY - window.screenY;
+    return x < 0 || y < 0 || x > window.outerWidth || y > window.outerHeight;
+  };
+  const noted = ids => ids.forEach(id => byId.has(id) && taken.add(mark(byId.get(id))));
+  let copies = 0, takes = 0;
+  async function copyOut(ids) {
+    if (!ids.length || !status.connected) return;
     if (ids.length > 1000) return toast('请每次选择不超过 1000 项');
-    const what = describe(ids), dir = await pickDir();
-    if (dir && gen === generation) run('copy', ids, what, { dir });
+    const turn = ++copies, what = describe(ids);
+    const slow = setTimeout(() => turn === copies && toast('正在从' + (usb ? '设备' : '手机') + '读取，提示“已复制”后再粘贴', '', 4000), 700);
+    try {
+      if (!(await api.copy(ids))) return;
+      noted(ids);
+      toast('已复制 ' + what + `，可以粘贴到${FILE_MANAGER}或聊天窗口`, 'success');
+    } catch (e) { error(e); }
+    finally { clearTimeout(slow); }
+  }
+  // 复制画面而不是文件，给只能粘贴图片的地方用；HEIC 也变成普通图片
+  async function copyPicture(id) {
+    const slow = setTimeout(() => toast('正在读取原图…'), 700);
+    try {
+      const img = new Image();
+      img.src = await original(id);
+      await img.decode().catch(() => { throw Error('这个格式不能作为图片复制，试试“复制文件”'); });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext('2d').drawImage(img, 0, 0); // 横竖方向按照片里记的来
+      const png = await new Promise(r => canvas.toBlob(r, 'image/png'));
+      if (!png) throw Error('图片太大，试试“复制文件”');
+      await window.mag.app.copyPng(new Uint8Array(await png.arrayBuffer()));
+      toast('图片已复制', 'success');
+    } catch (e) { error(e); }
+    finally { clearTimeout(slow); }
+  }
+  async function readAhead(ids) {
+    try {
+      if (!(await api.take(ids, kind + ++takes))) return;
+      noted(ids);
+      toast('已读到电脑上，再拖一次就能放进去', 'success', 4800);
+    } catch (e) { error(e); }
+  }
+  // 按住拖动时先读文件，读好了、鼠标还按着，就换成系统拖放，任何应用都能接。
+  // 读好之前松手：在左侧文件夹上 = 放进素材库；在窗口外 = 继续读完，提示再拖一次；其他地方 = 不拖了
+  function carry(ids, start) {
+    if (ids.length > 1000) return toast('请每次选择不超过 1000 项');
+    const job = kind + ++takes;
+    const card = h('<div class="ph-carry"><img alt=""><span></span></div>');
+    const src = cached(ids[0]);
+    if (src) card.querySelector('img').src = src; else card.querySelector('img').remove();
+    document.body.appendChild(card);
+    let on = null, over = true; // over：还在拖
+    let late = false;
+    const say = () => (card.querySelector('span').textContent = progress || (ids.length > 1 ? fmtNum(ids.length) + ' 项' : '正在读取…'));
+    const off = api.onProgress(p => { progress = p; say(); });
+    const place = e => {
+      card.style.left = Math.max(8, Math.min(e.clientX + 14, innerWidth - card.offsetWidth - 8)) + 'px';
+      card.style.top = Math.max(8, Math.min(e.clientY + 14, innerHeight - card.offsetHeight - 8)) + 'px';
+      const next = document.elementFromPoint(e.clientX, e.clientY)?.closest('.sidebar .nav-item[data-fid]') || null;
+      if (next === on) return;
+      on?.classList.remove('drop-inside');
+      (on = next)?.classList.add('drop-inside');
+    };
+    const end = () => {
+      if (!over) return;
+      over = false;
+      card.remove();
+      on?.classList.remove('drop-inside');
+      off();
+      document.removeEventListener('mousemove', move, true);
+      document.removeEventListener('mouseup', up, true);
+      document.removeEventListener('keydown', key, true);
+    };
+    const move = e => { if (e.buttons & 1) place(e); else up(e); };
+    const up = e => {
+      const folder = on?.dataset.fid;
+      end();
+      if (!folder && outside(e)) {
+        late = true;
+        return toast('文件还没读完，读好后会提示你再拖一次', '', 4000);
+      }
+      api.untake(job);
+      if (folder) bus.emit('phone:drop', folder);
+    };
+    const key = e => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      end();
+      api.untake(job);
+    };
+    document.addEventListener('mousemove', move, true);
+    document.addEventListener('mouseup', up, true);
+    document.addEventListener('keydown', key, true);
+    say();
+    place(start);
+    api.take(ids, job).then(ok => {
+      if (!ok) return end();
+      noted(ids);
+      if (late) return toast('已读到电脑上，再拖一次就能放进去', 'success', 4800);
+      if (!over) return;
+      end();
+      window.__magpiePhoneDrag = Date.now(); // 拖回自己窗口的文件夹时，认得是手机照片（dnd.js）
+      api.drag(ids);
+    }).catch(e => { end(); error(e); });
   }
   function choose(mode, target) {
     if (busy || !selection.size || !status.connected) return;
@@ -634,6 +761,7 @@ export function initPhone(app, kind = 'phone') {
     if (e.key === 'Delete' || (isMac && e.key === 'Backspace')) choose('trash');
     if (e.key === 'Escape') { selection.clear(); controls(); }
     if (modKey(e) && e.key.toLowerCase() === 'a') { e.preventDefault(); action('all').click(); }
+    if (modKey(e) && e.key.toLowerCase() === 'c' && selection.size) { e.preventDefault(); copyOut(chosen()); }
     if (e.key === ' ' && selection.size) { e.preventDefault(); show(anchor && selection.has(anchor) ? anchor : view.find(i => selection.has(i.id)).id); }
   });
   api.onProgress(p => { progress = p; controls(); });

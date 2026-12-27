@@ -277,7 +277,7 @@ function setupFolderDnD() {
 }
 
 async function dropItemsOnFolder(dt, folderId) {
-  if (dt.types.includes('application/x-magpie-phone')) return bus.emit('phone:drop', folderId);
+  if (dt.types.includes('application/x-magpie-phone') || window.__magpiePhoneDrag) return bus.emit('phone:drop', folderId);
   const ids = droppedLibraryIds(dt);
   const name = state.folderMap.get(folderId)?.folder.name;
   if (ids.length) {

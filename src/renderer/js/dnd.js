@@ -27,6 +27,7 @@ export function droppedLibraryIds(dt) {
 // 系统拖放结束后窗口会重新收到鼠标移动，这时清掉“正在拖素材”的标记
 window.addEventListener('mousemove', (e) => {
   if (window.__magpieDrag && Date.now() - window.__magpieDrag.time > 300) window.__magpieDrag = null;
+  if (window.__magpiePhoneDrag && Date.now() - window.__magpiePhoneDrag > 300) window.__magpiePhoneDrag = null;
 });
 
 // dragover 时还拿不到文件路径，只能看是不是刚从网格拖出去的
